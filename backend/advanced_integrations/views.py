@@ -29,6 +29,11 @@ class IntegrationProviderViewSet(viewsets.ReadOnlyModelViewSet):
     serializer_class = IntegrationProviderSerializer
     permission_classes = [permissions.IsAuthenticated]
     
+    @action(detail=True, methods=['post'])
+    def authorize(self, request, pk=None):
+        from .connection_flow import authorize
+        return authorize(request, self.get_object())
+
     @action(detail=False, methods=['get'])
     def by_type(self, request):
         """Get providers grouped by type"""
@@ -45,6 +50,18 @@ class UserIntegrationViewSet(viewsets.ModelViewSet):
     """ViewSet for user's connected integrations"""
     serializer_class = UserIntegrationSerializer
     permission_classes = [permissions.IsAuthenticated]
+
+    def create(self, request, *args, **kwargs):
+        return Response({'error': 'Connect a provider through its authorization flow.'}, status=400)
+
+    def update(self, request, *args, **kwargs):
+        integration = self.get_object()
+        settings = request.data.get('settings')
+        if not isinstance(settings, dict):
+            return Response({'settings': ['Provide a settings object.']}, status=400)
+        integration.settings = settings
+        integration.save(update_fields=['settings'])
+        return Response(self.get_serializer(integration).data)
     
     def get_queryset(self):
         return UserIntegration.objects.filter(user=self.request.user)
@@ -80,7 +97,10 @@ class UserIntegrationViewSet(viewsets.ModelViewSet):
         provider = integration.provider
         token_url = getattr(provider, 'token_url', None) or self._get_token_url(provider.slug)
 
-        if not token_url:
+        from urllib.parse import urlparse
+        from .connection_flow import credentials
+        client_id, client_secret = credentials(provider)
+        if not token_url or urlparse(token_url).scheme != 'https' or not client_id or not client_secret:
             return Response(
                 {'error': 'Token refresh endpoint not configured for this provider.'},
                 status=status.HTTP_501_NOT_IMPLEMENTED,
@@ -93,8 +113,8 @@ class UserIntegrationViewSet(viewsets.ModelViewSet):
                 data={
                     'grant_type': 'refresh_token',
                     'refresh_token': integration.refresh_token,
-                    'client_id': getattr(provider, 'client_id', ''),
-                    'client_secret': getattr(provider, 'client_secret', ''),
+                    'client_id': client_id,
+                    'client_secret': client_secret,
                 },
                 timeout=15,
             )
@@ -133,24 +153,9 @@ class UserIntegrationViewSet(viewsets.ModelViewSet):
         """Trigger manual sync"""
         integration = self.get_object()
         
-        sync = IntegrationSync.objects.create(
-            user_integration=integration,
-            sync_type=request.data.get('sync_type', 'two_way'),
-            status='in_progress',
-            started_at=timezone.now()
-        )
-        
-        # In production, trigger async sync task
-        # For now, simulate completion
-        sync.status = 'completed'
-        sync.items_synced = 10
-        sync.completed_at = timezone.now()
-        sync.save()
-        
-        integration.last_sync = timezone.now()
-        integration.save()
-        
-        return Response(IntegrationSyncSerializer(sync).data)
+        from .connection_flow import sync_snapshot
+        return sync_snapshot(integration)
+
 
 
 class SlackIntegrationViewSet(viewsets.ModelViewSet):
@@ -431,23 +436,10 @@ class IntegrationSyncViewSet(viewsets.ReadOnlyModelViewSet):
 @permission_classes([AllowAny])
 def oauth_callback(request, provider):
     """Handle OAuth callbacks from providers"""
-    code = request.GET.get('code')
-    _ = request.GET.get('state')
-    
-    if not code:
-        return Response({'error': 'No authorization code'}, status=400)
-    
-    # In production:
-    # 1. Validate state parameter
-    # 2. Exchange code for access token
-    # 3. Get user info from provider
-    # 4. Create/update UserIntegration
-    
-    return Response({
-        'status': 'success',
-        'provider': provider,
-        'message': 'Integration connected successfully'
-    })
+    from django.shortcuts import get_object_or_404
+    from .connection_flow import complete_authorization
+    service = get_object_or_404(IntegrationProvider, slug=provider, is_active=True)
+    return complete_authorization(request, service)
 
 
 @api_view(['POST'])
@@ -462,6 +454,8 @@ def webhook_receiver(request, webhook_id):
     # Verify signature if secret is set
     if webhook.secret:
         signature = request.headers.get('X-Webhook-Signature')
+        if not signature:
+            return Response({'error': 'Webhook signature required'}, status=401)
         if signature:
             expected = hmac.new(
                 webhook.secret.encode(),

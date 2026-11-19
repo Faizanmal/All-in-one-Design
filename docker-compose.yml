@@ -95,6 +95,9 @@ services:
     build: ./backend
     container_name: aidesign-backend
     restart: unless-stopped
+    # Load all keys from repo-root .env; `environment` below overrides Docker-specific hosts.
+    env_file:
+      - .env
     environment:
       <<: *backend-env
     volumes:
@@ -119,6 +122,8 @@ services:
     container_name: aidesign-celery
     restart: unless-stopped
     command: celery -A backend worker -l INFO --concurrency=${CELERY_CONCURRENCY:-2}
+    env_file:
+      - .env
     environment:
       <<: *backend-env
       SKIP_BOOTSTRAP: "true"
@@ -133,6 +138,8 @@ services:
     container_name: aidesign-celery-beat
     restart: unless-stopped
     command: celery -A backend beat -l INFO
+    env_file:
+      - .env
     environment:
       <<: *backend-env
       SKIP_BOOTSTRAP: "true"

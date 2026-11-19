@@ -17,6 +17,7 @@ from .serializers import (
 )
 from .export_service import ExportService
 from .search_service import SearchService
+from .workspace_data import preserve_workspace_data
 
 logger = logging.getLogger('projects')
 
@@ -93,6 +94,8 @@ class ProjectViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
         
+        design_data = preserve_workspace_data(project.design_data, design_data)
+
         # Auto-create version before overwriting (if data changed)
         version_created = None
         if create_version and project.design_data and project.design_data != design_data:

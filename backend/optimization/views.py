@@ -3,16 +3,18 @@ from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
-import random
+from projects.design_inspection import inspect_project
+from projects.models import Project
+from django.db.models import Q
 
 from .models import (
     ABTest, ABTestVariant, PerformanceAnalysis, DeviceCompatibility,
-    UserBehaviorPrediction, SmartLayoutSuggestion, OptimizationReport
+    SmartLayoutSuggestion, OptimizationReport
 )
 from .serializers import (
     ABTestSerializer, ABTestCreateSerializer, ABTestVariantSerializer,
     PerformanceAnalysisSerializer, DeviceCompatibilitySerializer,
-    UserBehaviorPredictionSerializer, SmartLayoutSuggestionSerializer,
+    SmartLayoutSuggestionSerializer,
     OptimizationReportSerializer
 )
 
@@ -201,15 +203,18 @@ class SmartLayoutSuggestionViewSet(viewsets.ModelViewSet):
     @action(detail=False, methods=['post'])
     def generate(self, request):
         """Generate layout suggestions based on content type"""
-        content_type = request.data.get('content_type')
+        content_type = request.data.get('content_type', 'website')
         content_description = request.data.get('content_description', '')
         target_audience = request.data.get('target_audience', '')
         brand_style = request.data.get('brand_style', '')
         
         # Create suggestion record
+        project = None
+        if request.data.get('project_id'):
+            project = get_object_or_404(Project.objects.filter(Q(user=request.user) | Q(collaborators=request.user)).distinct(), pk=request.data['project_id'])
         suggestion = SmartLayoutSuggestion.objects.create(
             user=request.user,
-            project_id=request.data.get('project_id'),
+            project=project,
             content_type=content_type,
             content_description=content_description,
             target_audience=target_audience,
@@ -257,70 +262,44 @@ class OptimizationReportViewSet(viewsets.ModelViewSet):
         """Generate a comprehensive optimization report"""
         project_id = request.data.get('project_id')
         
-        # Generate scores and analysis
+        project = get_object_or_404(Project.objects.filter(Q(user=request.user) | Q(collaborators=request.user)).distinct(), id=project_id)
+        analysis = inspect_project(project)
+        results = analysis['results']
+        recommendations = [{'type': category, 'message': issue['message'], 'element_id': issue['element_id']} for category, result in results.items() for issue in result['issues']]
         report = OptimizationReport.objects.create(
-            user=request.user,
-            project_id=project_id,
-            overall_score=random.randint(70, 95),
-            performance_score=random.randint(70, 95),
-            accessibility_score=random.randint(70, 95),
-            usability_score=random.randint(70, 95),
-            seo_score=random.randint(70, 95),
-            recommendations=[
-                {'type': 'performance', 'message': 'Optimize images for faster loading', 'impact': 'high'},
-                {'type': 'accessibility', 'message': 'Add alt text to all images', 'impact': 'high'},
-                {'type': 'usability', 'message': 'Increase touch target sizes for mobile', 'impact': 'medium'},
-            ],
-            quick_wins=[
-                {'action': 'Compress images', 'effort': 'low', 'impact': 'high'},
-                {'action': 'Add aria labels', 'effort': 'low', 'impact': 'high'},
-            ]
+            user=request.user, project=project, overall_score=analysis['overall_score'] or 0,
+            performance_score=results['performance']['score'] or 0,
+            accessibility_score=results['accessibility']['score'] or 0,
+            usability_score=results['usability']['score'] or 0, seo_score=results['seo']['score'] or 0,
+            performance_analysis=results['performance'], accessibility_analysis=results['accessibility'],
+            usability_analysis=results['usability'], seo_analysis=results['seo'], recommendations=recommendations,
         )
-        
-        return Response(OptimizationReportSerializer(report).data)
+        return Response({**OptimizationReportSerializer(report).data, 'method': analysis['method'], 'notice': analysis['notice']})
+
 
 
 @api_view(['POST'])
 @permission_classes([permissions.IsAuthenticated])
 def analyze_design(request):
     """Comprehensive design analysis endpoint"""
-    project_id = request.data.get('project_id')
-    analysis_types = request.data.get('types', ['performance', 'accessibility', 'usability'])
-    
-    results = {}
-    
-    for analysis_type in analysis_types:
-        # Generate analysis results
-        results[analysis_type] = {
-            'score': random.randint(70, 95),
-            'issues': [],
-            'recommendations': []
-        }
-    
-    return Response({
-        'project_id': project_id,
-        'results': results,
-        'overall_score': sum(r['score'] for r in results.values()) / len(results)
-    })
+    project = get_object_or_404(Project.objects.filter(Q(user=request.user) | Q(collaborators=request.user)).distinct(), id=request.data.get('project_id'))
+    analysis = inspect_project(project)
+    return Response({key: value for key, value in analysis.items() if key != 'nodes'})
+
 
 
 @api_view(['POST'])
 @permission_classes([permissions.IsAuthenticated])
 def predict_behavior(request):
     """Predict user behavior for a design"""
-    project_id = request.data.get('project_id')
-    
-    prediction = UserBehaviorPrediction.objects.create(
-        user=request.user,
-        project_id=project_id,
-        predicted_engagement_score=random.uniform(60, 90),
-        predicted_bounce_rate=random.uniform(20, 50),
-        predicted_time_on_page=random.uniform(30, 180),
-        predicted_conversion_rate=random.uniform(1, 10),
-        recommendations=[
-            {'area': 'CTA', 'suggestion': 'Make the primary CTA more prominent'},
-            {'area': 'Layout', 'suggestion': 'Consider F-pattern for content layout'},
-        ]
-    )
-    
-    return Response(UserBehaviorPredictionSerializer(prediction).data)
+    project = get_object_or_404(Project.objects.filter(Q(user=request.user) | Q(collaborators=request.user)).distinct(), id=request.data.get('project_id'))
+    from ai_services.resilient_gateway import get_resilient_gateway
+    import json
+    try:
+        result = get_resilient_gateway().generate_json_response(
+            system_prompt='You are a UX analyst. Return JSON with recommendations (array of objects with area and suggestion) and conversion_barriers (array). Do not fabricate measured engagement or conversion rates.',
+            user_prompt=json.dumps(project.design_data)[:20000],
+        )
+    except Exception:
+        return Response({'error': 'Design recommendations are temporarily unavailable. Please retry.'}, status=503)
+    return Response({'project_id': project.id, 'recommendations': result.get('recommendations', []), 'conversion_barriers': result.get('conversion_barriers', []), 'method': 'AI design review; behavioral metrics require observed usage data.'})

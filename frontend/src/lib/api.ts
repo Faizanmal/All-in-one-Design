@@ -260,8 +260,8 @@ export const authAPI = {
   },
 
   changePassword: async (oldPassword: string, newPassword: string) => {
-    const response = await apiClient.post('/users/change-password/', {
-      old_password: oldPassword,
+    const response = await apiClient.post('/v1/auth/password/change/', {
+      current_password: oldPassword,
       new_password: newPassword,
       new_password_confirm: newPassword,
     });

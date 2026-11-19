@@ -1,6 +1,8 @@
 from rest_framework import viewsets
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
+from django.shortcuts import get_object_or_404
+from design_systems.models import DesignSystem
 from .models import BrandKitEnforcement, BrandViolationLog
 from .serializers import BrandKitEnforcementSerializer, BrandViolationLogSerializer
 
@@ -15,6 +17,7 @@ class BrandKitEnforcementViewSet(viewsets.ModelViewSet):
     def list(self, request, *args, **kwargs):
         ds_id = request.query_params.get('design_system_id')
         if ds_id:
+            get_object_or_404(DesignSystem, pk=ds_id, user=request.user)
             enforcement, created = BrandKitEnforcement.objects.get_or_create(
                 design_system_id=ds_id
             )

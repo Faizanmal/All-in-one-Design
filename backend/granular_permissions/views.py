@@ -35,7 +35,15 @@ class RoleViewSet(viewsets.ModelViewSet):
         return RoleSerializer
     
     def get_queryset(self):
-        queryset = Role.objects.all()
+        user = self.request.user
+        if user.is_staff:
+            queryset = Role.objects.all()
+        elif self.request.method in ('GET', 'HEAD', 'OPTIONS'):
+            queryset = Role.objects.filter(Q(team__members=user) | Q(team__owner=user) | Q(is_system=True)).distinct()
+        else:
+            from teams.models import TeamMembership
+            teams = TeamMembership.objects.filter(user=user, role__in=['owner', 'admin']).values('team_id')
+            queryset = Role.objects.filter(Q(team__owner=user) | Q(team_id__in=teams), is_system=False).distinct()
         
         # Filter by team
         team_id = self.request.query_params.get('team')
@@ -50,6 +58,11 @@ class RoleViewSet(viewsets.ModelViewSet):
         return queryset
     
     def perform_create(self, serializer):
+        from teams.models import TeamMembership
+        from rest_framework.exceptions import PermissionDenied
+        team = serializer.validated_data.get('team')
+        if not self.request.user.is_staff and (not team or (team.owner_id != self.request.user.pk and not TeamMembership.objects.filter(team=team, user=self.request.user, role__in=['owner', 'admin']).exists())):
+            raise PermissionDenied('Only team owners and administrators can create roles.')
         role = serializer.save()
         
         # Assign permissions if provided

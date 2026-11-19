@@ -44,7 +44,7 @@ interface Point {
   cornerRadius?: number;
 }
 
-interface VectorPath {
+export interface VectorPath {
   id: string;
   name: string;
   points: Point[];
@@ -60,6 +60,7 @@ interface VectorEditorProps {
   width?: number;
   height?: number;
   onPathChange?: (paths: VectorPath[]) => void;
+  initialPaths?: VectorPath[];
 }
 
 type Tool = 'pen' | 'select' | 'move' | 'rectangle' | 'ellipse' | 'polygon' | 'line';
@@ -72,8 +73,8 @@ interface DragState {
   currentY: number;
 }
 
-export function VectorEditor({ width = 800, height = 600, onPathChange }: VectorEditorProps) {
-  const [paths, setPaths] = useState<VectorPath[]>([]);
+export function VectorEditor({ width = 800, height = 600, onPathChange, initialPaths = [] }: VectorEditorProps) {
+  const [paths, setPaths] = useState<VectorPath[]>(initialPaths);
   const [activeTool, setActiveTool] = useState<Tool>('pen');
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [currentPath, setCurrentPath] = useState<VectorPath | null>(null);
@@ -89,7 +90,7 @@ export function VectorEditor({ width = 800, height = 600, onPathChange }: Vector
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
 
-  const historyRef = useRef<VectorPath[][]>([[]]);
+  const historyRef = useRef<VectorPath[][]>([initialPaths]);
   const historyIndexRef = useRef<number>(0);
   const canvasRef = useRef<SVGSVGElement>(null);
 

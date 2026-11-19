@@ -3,7 +3,7 @@ URL configuration for design_qa app.
 """
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
-from . import views
+from . import workspace_views as views
 
 router = DefaultRouter()
 router.register(r'rule-sets', views.LintRuleSetViewSet, basename='lint-rule-set')

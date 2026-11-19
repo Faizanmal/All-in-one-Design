@@ -64,6 +64,7 @@ class TestAssetModel:
             a = Asset.objects.create(
                 user=user, name=f'test.{at}', asset_type=at,
                 file_url=f'https://example.com/test.{at}',
+                file_size=1024, mime_type='application/octet-stream',
             )
             assert a.asset_type == at
 
@@ -71,6 +72,7 @@ class TestAssetModel:
         asset = Asset.objects.create(
             user=user, name='ai-gen.png', asset_type='image',
             file_url='https://example.com/ai.png',
+            file_size=1024, mime_type='image/png',
             ai_generated=True, ai_prompt='Generate a logo',
         )
         assert asset.ai_generated is True
@@ -79,6 +81,7 @@ class TestAssetModel:
         asset = Asset.objects.create(
             user=user, name='tagged.png', asset_type='image',
             file_url='https://example.com/tag.png',
+            file_size=1024, mime_type='image/png',
             tags=['logo', 'brand', 'minimal'],
         )
         assert 'logo' in asset.tags
@@ -158,19 +161,19 @@ class TestAssetViewSet:
     """Tests for Asset API."""
 
     def test_list_assets(self, auth_client, asset):
-        response = auth_client.get('/api/v1/assets/')
+        response = auth_client.get('/api/v1/assets/assets/')
         assert response.status_code == status.HTTP_200_OK
 
     def test_retrieve_asset(self, auth_client, asset):
-        response = auth_client.get(f'/api/v1/assets/{asset.id}/')
+        response = auth_client.get(f'/api/v1/assets/assets/{asset.id}/')
         assert response.status_code in [200, 301]
 
     def test_delete_asset(self, auth_client, asset):
-        response = auth_client.delete(f'/api/v1/assets/{asset.id}/delete/')
+        response = auth_client.delete(f'/api/v1/assets/assets/{asset.id}/')
         assert response.status_code in [200, 204, 301]
 
     def test_assets_unauthenticated(self, api_client, db):
-        response = api_client.get('/api/v1/assets/')
+        response = api_client.get('/api/v1/assets/assets/')
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
 

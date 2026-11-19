@@ -47,82 +47,6 @@ interface Template {
   creator: { username: string } | null;
 }
 
-// Fallback template data for when the API is not available
-const fallbackTemplates: Template[] = [
-  {
-    id: 1, title: 'Modern Landing Page', slug: 'modern-landing', description: 'Clean landing page design with hero section, features, and CTA.',
-    short_description: 'Clean and modern landing page', category: { id: 1, name: 'UI/UX Design', slug: 'ui_ux' },
-    tags: ['website', 'landing', 'modern', 'saas'], thumbnail: '', preview_images: [],
-    pricing_type: 'free', price: '0.00', sale_price: null, downloads: 2340, views: 12500,
-    favorites: 890, average_rating: '4.80', rating_count: 156, is_featured: true,
-    is_editors_choice: true, canvas_width: 1440, canvas_height: 900, creator: { username: 'designpro' },
-  },
-  {
-    id: 2, title: 'Instagram Post Bundle', slug: 'instagram-bundle', description: 'Pack of 10 Instagram post templates for social media marketing.',
-    short_description: 'Instagram post template pack', category: { id: 2, name: 'Social Media', slug: 'graphic' },
-    tags: ['social', 'instagram', 'marketing', 'post'], thumbnail: '', preview_images: [],
-    pricing_type: 'free', price: '0.00', sale_price: null, downloads: 5670, views: 23400,
-    favorites: 1200, average_rating: '4.90', rating_count: 234, is_featured: true,
-    is_editors_choice: false, canvas_width: 1080, canvas_height: 1080, creator: { username: 'socialdesigner' },
-  },
-  {
-    id: 3, title: 'Minimalist Logo Pack', slug: 'minimalist-logos', description: 'Collection of 20 minimalist logo templates for modern brands.',
-    short_description: 'Clean minimalist logo designs', category: { id: 3, name: 'Logo Design', slug: 'logo' },
-    tags: ['logo', 'minimal', 'brand', 'identity'], thumbnail: '', preview_images: [],
-    pricing_type: 'free', price: '0.00', sale_price: null, downloads: 3450, views: 18900,
-    favorites: 980, average_rating: '4.70', rating_count: 189, is_featured: false,
-    is_editors_choice: true, canvas_width: 800, canvas_height: 800, creator: { username: 'logocreator' },
-  },
-  {
-    id: 4, title: 'Mobile App UI Kit', slug: 'mobile-ui-kit', description: 'Complete mobile app UI kit with 50+ screens for iOS and Android.',
-    short_description: 'Mobile app interface kit', category: { id: 1, name: 'UI/UX Design', slug: 'ui_ux' },
-    tags: ['mobile', 'app', 'ui-kit', 'ios', 'android'], thumbnail: '', preview_images: [],
-    pricing_type: 'paid', price: '29.99', sale_price: '19.99', downloads: 1890, views: 15600,
-    favorites: 760, average_rating: '4.85', rating_count: 145, is_featured: true,
-    is_editors_choice: true, canvas_width: 375, canvas_height: 812, creator: { username: 'appdesigner' },
-  },
-  {
-    id: 5, title: 'Event Poster Collection', slug: 'event-posters', description: 'Eye-catching event poster designs for concerts, conferences, and meetups.',
-    short_description: 'Event poster designs', category: { id: 4, name: 'Print Design', slug: 'graphic' },
-    tags: ['poster', 'event', 'marketing', 'print'], thumbnail: '', preview_images: [],
-    pricing_type: 'free', price: '0.00', sale_price: null, downloads: 4230, views: 19800,
-    favorites: 890, average_rating: '4.60', rating_count: 167, is_featured: false,
-    is_editors_choice: false, canvas_width: 1080, canvas_height: 1920, creator: { username: 'printmaster' },
-  },
-  {
-    id: 6, title: 'Tech Startup Logo', slug: 'tech-logo', description: 'Modern tech startup logo with gradient and geometric design.',
-    short_description: 'Modern tech startup logo', category: { id: 3, name: 'Logo Design', slug: 'logo' },
-    tags: ['logo', 'tech', 'startup', 'gradient'], thumbnail: '', preview_images: [],
-    pricing_type: 'free', price: '0.00', sale_price: null, downloads: 2100, views: 11200,
-    favorites: 540, average_rating: '4.50', rating_count: 98, is_featured: false,
-    is_editors_choice: false, canvas_width: 800, canvas_height: 800, creator: { username: 'logocreator' },
-  },
-  {
-    id: 7, title: 'Dashboard UI Template', slug: 'dashboard-ui', description: 'Admin dashboard template with charts, tables, and dark mode support.',
-    short_description: 'SaaS dashboard template', category: { id: 1, name: 'UI/UX Design', slug: 'ui_ux' },
-    tags: ['dashboard', 'admin', 'saas', 'dark-mode'], thumbnail: '', preview_images: [],
-    pricing_type: 'paid', price: '39.99', sale_price: null, downloads: 1560, views: 13400,
-    favorites: 670, average_rating: '4.90', rating_count: 112, is_featured: true,
-    is_editors_choice: true, canvas_width: 1920, canvas_height: 1080, creator: { username: 'uiexpert' },
-  },
-  {
-    id: 8, title: 'YouTube Thumbnail Pack', slug: 'youtube-thumbnails', description: 'Bold YouTube thumbnail templates designed for maximum click-through rate.',
-    short_description: 'YouTube thumbnail templates', category: { id: 2, name: 'Social Media', slug: 'graphic' },
-    tags: ['youtube', 'thumbnail', 'video', 'social'], thumbnail: '', preview_images: [],
-    pricing_type: 'free', price: '0.00', sale_price: null, downloads: 7800, views: 34500,
-    favorites: 2100, average_rating: '4.75', rating_count: 298, is_featured: true,
-    is_editors_choice: false, canvas_width: 1280, canvas_height: 720, creator: { username: 'videodesigner' },
-  },
-  {
-    id: 9, title: 'Business Card Designer', slug: 'business-cards', description: 'Professional business card templates with print-ready bleed settings.',
-    short_description: 'Professional business cards', category: { id: 4, name: 'Print Design', slug: 'graphic' },
-    tags: ['business-card', 'print', 'professional', 'corporate'], thumbnail: '', preview_images: [],
-    pricing_type: 'free', price: '0.00', sale_price: null, downloads: 3200, views: 16700,
-    favorites: 780, average_rating: '4.65', rating_count: 134, is_featured: false,
-    is_editors_choice: true, canvas_width: 1050, canvas_height: 600, creator: { username: 'printmaster' },
-  },
-];
-
 // Color palettes for template card backgrounds
 const gradients = [
   'from-blue-500/20 to-purple-500/20',
@@ -144,25 +68,22 @@ export default function TemplatesPage() {
   const router = useRouter();
 
   // Fetch templates from marketplace API
-  const { data: templatesData, isLoading } = useQuery({
+  const { data: templatesData, isLoading, error, refetch } = useQuery({
     queryKey: ['marketplace-templates', selectedCategory, sortBy],
     queryFn: async () => {
-      try {
-        const params: Record<string, string> = {};
+      const params: Record<string, string> = {};
         if (selectedCategory !== 'all') params.category = selectedCategory;
         if (sortBy === 'popular') params.ordering = '-downloads';
         else if (sortBy === 'newest') params.ordering = '-created_at';
         else if (sortBy === 'rating') params.ordering = '-average_rating';
         const response = await apiClient.get('/v1/marketplace/templates/', { params });
         return response.data?.results || response.data || [];
-      } catch {
-        return fallbackTemplates;
-      }
+
     },
     staleTime: 1000 * 60 * 5,
   });
 
-  const templates: Template[] = templatesData || fallbackTemplates;
+  const templates: Template[] = templatesData || [];
 
   const filteredTemplates = useMemo(() => {
     return templates.filter((t) => {
@@ -216,6 +137,7 @@ export default function TemplatesPage() {
     <div className="min-h-screen bg-background">
       <MainHeader />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {error && <div role="alert" className="mb-4 rounded-lg border p-4"><p>Unable to load templates. Please try again.</p><Button variant="outline" onClick={() => void refetch()}>Retry</Button></div>}
         {/* Hero */}
         <div className="mb-8 text-center">
           <h1 className="text-4xl font-bold mb-3">
@@ -339,7 +261,7 @@ export default function TemplatesPage() {
                     ) : (
                       <div className="flex flex-col items-center gap-2 text-muted-foreground/50">
                         {getCategoryIcon(template.category?.slug)}
-                        <span className="text-xs font-medium">{template.canvas_width}×{template.canvas_height}</span>
+                        <span className="text-xs font-medium">{template.canvas_width}Ã—{template.canvas_height}</span>
                       </div>
                     )}
 
@@ -461,7 +383,7 @@ export default function TemplatesPage() {
                 <div className="text-center text-muted-foreground/50">
                   {getCategoryIcon(previewTemplate.category?.slug)}
                   <p className="mt-2 text-sm">
-                    {previewTemplate.canvas_width}×{previewTemplate.canvas_height}px
+                    {previewTemplate.canvas_width}Ã—{previewTemplate.canvas_height}px
                   </p>
                 </div>
               )}
@@ -471,7 +393,7 @@ export default function TemplatesPage() {
             <div className="grid grid-cols-2 gap-4 text-sm">
               <div>
                 <span className="text-muted-foreground">Canvas Size:</span>{' '}
-                {previewTemplate.canvas_width}×{previewTemplate.canvas_height}px
+                {previewTemplate.canvas_width}Ã—{previewTemplate.canvas_height}px
               </div>
               <div>
                 <span className="text-muted-foreground">Category:</span>{' '}

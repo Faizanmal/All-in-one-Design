@@ -167,7 +167,7 @@ class TestChangePasswordView:
 
     def test_change_password_success(self, auth_client, user):
         payload = {
-            'old_password': 'SecurePass123!',
+            'current_password': 'SecurePass123!',
             'new_password': 'NewSecurePass456!',
         }
         response = auth_client.post(self.url, payload)
@@ -175,7 +175,7 @@ class TestChangePasswordView:
 
     def test_change_password_wrong_old(self, auth_client, user):
         payload = {
-            'old_password': 'WrongOldPassword!',
+            'current_password': 'WrongOldPassword!',
             'new_password': 'NewSecurePass456!',
         }
         response = auth_client.post(self.url, payload)

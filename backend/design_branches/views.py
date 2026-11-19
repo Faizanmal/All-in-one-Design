@@ -41,8 +41,8 @@ class DesignBranchViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return DesignBranch.objects.filter(
-            Q(project__owner=user) |
-            Q(project__team__members=user)
+            Q(project__user=user) |
+            Q(project__collaborators=user)
         ).distinct().select_related('parent_branch', 'created_by')
     
     def perform_create(self, serializer):
@@ -68,21 +68,21 @@ class DesignBranchViewSet(viewsets.ModelViewSet):
         """Create a new commit on this branch."""
         branch = self.get_object()
         
-        if branch.is_protected and not branch.allow_direct_commits:
-            if not request.user.is_staff:
-                return Response(
-                    {'error': 'Direct commits to protected branches are not allowed'},
-                    status=status.HTTP_403_FORBIDDEN
-                )
-        
-        service = BranchingService(branch)
-        commit = service.create_commit(
-            author=request.user,
-            message=request.data.get('message', 'Update'),
-            description=request.data.get('description', ''),
-            snapshot_data=request.data.get('snapshot_data', {}),
-        )
-        
+        if branch.is_protected and branch.project.user_id != request.user.pk and not request.user.is_staff:
+            return Response({'error': 'Only the project owner can commit to this protected branch.'}, status=403)
+        from django.db import transaction
+        with transaction.atomic():
+            branch = DesignBranch.objects.select_for_update().get(pk=branch.pk)
+            commit = DesignCommit.objects.create(
+                branch=branch, author=request.user,
+                message=request.data.get('message') or 'Save current design',
+                description=request.data.get('description', ''),
+                parent_commit=branch.head_commit,
+                design_data=branch.project.design_data,
+                components_snapshot={str(item.pk): item.properties for item in branch.project.components.all()},
+            )
+            branch.head_commit = commit
+            branch.save(update_fields=['head_commit', 'updated_at'])
         return Response(DesignCommitSerializer(commit).data, status=status.HTTP_201_CREATED)
     
     @action(detail=True, methods=['post'])
@@ -159,7 +159,7 @@ class DesignBranchViewSet(viewsets.ModelViewSet):
             return Response({'error': 'Cannot archive default branch'}, status=status.HTTP_400_BAD_REQUEST)
         
         branch.status = 'archived'
-        branch.archived_at = timezone.now()
+        branch.closed_at = timezone.now()
         branch.save()
         
         return Response({'status': 'archived'})
@@ -172,7 +172,7 @@ class DesignBranchViewSet(viewsets.ModelViewSet):
             return Response({'error': 'Branch is not archived'}, status=status.HTTP_400_BAD_REQUEST)
         
         branch.status = 'active'
-        branch.archived_at = None
+        branch.closed_at = None
         branch.save()
         
         return Response({'status': 'restored'})
@@ -208,28 +208,24 @@ class DesignCommitViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
     filterset_fields = ['branch', 'author']
-    search_fields = ['message', 'description', 'commit_sha']
+    search_fields = ['message', 'description', 'commit_hash']
     ordering = ['-created_at']
     
     def get_queryset(self):
         user = self.request.user
         return DesignCommit.objects.filter(
-            Q(branch__project__owner=user) |
-            Q(branch__project__team__members=user)
-        ).distinct().select_related('branch', 'author', 'parent')
+            Q(branch__project__user=user) |
+            Q(branch__project__collaborators=user)
+        ).distinct().select_related('branch', 'author', 'parent_commit')
     
     @action(detail=True, methods=['get'])
     def diff(self, request, pk=None):
         """Get diff for this commit."""
         commit = self.get_object()
-        return Response({
-            'commit_sha': commit.commit_sha,
-            'diff_data': commit.diff_data,
-            'files_changed': commit.files_changed,
-            'insertions': commit.insertions,
-            'deletions': commit.deletions,
-        })
+        previous = commit.parent_commit.design_data if commit.parent_commit else {}
+        return Response({'commit_hash': commit.commit_hash, 'before': previous, 'after': commit.design_data})
     
+
     @action(detail=True, methods=['post'])
     def revert(self, request, pk=None):
         """Create a revert commit."""
@@ -277,8 +273,8 @@ class BranchMergeViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return BranchMerge.objects.filter(
-            Q(source_branch__project__owner=user) |
-            Q(source_branch__project__team__members=user)
+            Q(source_branch__project__user=user) |
+            Q(source_branch__project__collaborators=user)
         ).distinct().select_related(
             'source_branch', 'target_branch', 'merged_by'
         ).prefetch_related('conflicts')
@@ -327,8 +323,8 @@ class MergeConflictViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return MergeConflict.objects.filter(
-            Q(merge__source_branch__project__owner=user) |
-            Q(merge__source_branch__project__team__members=user)
+            Q(merge__source_branch__project__user=user) |
+            Q(merge__source_branch__project__collaborators=user)
         ).distinct()
     
     @action(detail=True, methods=['post'])
@@ -368,8 +364,8 @@ class BranchReviewViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return BranchReview.objects.filter(
-            Q(branch__project__owner=user) |
-            Q(branch__project__team__members=user)
+            Q(branch__project__user=user) |
+            Q(branch__project__collaborators=user)
         ).distinct().select_related('branch', 'reviewer').prefetch_related('comments')
     
     def perform_create(self, serializer):
@@ -416,8 +412,8 @@ class ReviewCommentViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return ReviewComment.objects.filter(
-            Q(review__branch__project__owner=user) |
-            Q(review__branch__project__team__members=user)
+            Q(review__branch__project__user=user) |
+            Q(review__branch__project__collaborators=user)
         ).distinct().select_related('author', 'review')
     
     def perform_create(self, serializer):
@@ -457,15 +453,15 @@ class DesignTagViewSet(viewsets.ModelViewSet):
     serializer_class = DesignTagSerializer
     permission_classes = [IsAuthenticated]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ['project', 'is_release']
+    filterset_fields = ['project', 'tag_type']
     search_fields = ['name', 'description']
     ordering = ['-created_at']
     
     def get_queryset(self):
         user = self.request.user
         return DesignTag.objects.filter(
-            Q(project__owner=user) |
-            Q(project__team__members=user)
+            Q(project__user=user) |
+            Q(project__collaborators=user)
         ).distinct().select_related('commit', 'created_by')
     
     def perform_create(self, serializer):
@@ -482,6 +478,6 @@ class BranchComparisonViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return BranchComparison.objects.filter(
-            Q(base_branch__project__owner=user) |
-            Q(base_branch__project__team__members=user)
+            Q(base_branch__project__user=user) |
+            Q(base_branch__project__collaborators=user)
         ).distinct().select_related('base_branch', 'compare_branch')

@@ -3,7 +3,7 @@ URL configuration for animation_timeline app.
 """
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
-from . import views
+from . import workspace_views as views
 
 router = DefaultRouter()
 router.register(r'projects', views.AnimationProjectViewSet, basename='animation-project')

@@ -42,8 +42,8 @@ class AnimationProjectViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return AnimationProject.objects.filter(
-            Q(project__owner=user) |
-            Q(project__team__members=user)
+            Q(project__user=user) |
+            Q(project__collaborators=user)
         ).distinct().prefetch_related('compositions')
     
     def perform_create(self, serializer):
@@ -87,8 +87,8 @@ class AnimationCompositionViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return AnimationComposition.objects.filter(
-            Q(project__project__owner=user) |
-            Q(project__project__team__members=user)
+            Q(project__project__user=user) |
+            Q(project__project__collaborators=user)
         ).distinct().prefetch_related('layers', 'sequences')
     
     @action(detail=True, methods=['get'])
@@ -197,8 +197,8 @@ class AnimationLayerViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return AnimationLayer.objects.filter(
-            Q(composition__project__project__owner=user) |
-            Q(composition__project__project__team__members=user)
+            Q(composition__project__project__user=user) |
+            Q(composition__project__project__collaborators=user)
         ).distinct().prefetch_related('tracks', 'effects')
     
     @action(detail=True, methods=['post'])
@@ -321,8 +321,8 @@ class AnimationTrackViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return AnimationTrack.objects.filter(
-            Q(layer__composition__project__project__owner=user) |
-            Q(layer__composition__project__project__team__members=user)
+            Q(layer__composition__project__project__user=user) |
+            Q(layer__composition__project__project__collaborators=user)
         ).distinct().prefetch_related('keyframes')
     
     @action(detail=True, methods=['post'])
@@ -393,8 +393,8 @@ class AnimationKeyframeViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return AnimationKeyframe.objects.filter(
-            Q(track__layer__composition__project__project__owner=user) |
-            Q(track__layer__composition__project__project__team__members=user)
+            Q(track__layer__composition__project__project__user=user) |
+            Q(track__layer__composition__project__project__collaborators=user)
         ).distinct()
     
     @action(detail=True, methods=['post'])
@@ -448,8 +448,8 @@ class AnimationEffectViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return AnimationEffect.objects.filter(
-            Q(layer__composition__project__project__owner=user) |
-            Q(layer__composition__project__project__team__members=user)
+            Q(layer__composition__project__project__user=user) |
+            Q(layer__composition__project__project__collaborators=user)
         ).distinct()
     
     @action(detail=True, methods=['post'])
@@ -473,8 +473,8 @@ class LottieExportViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return LottieExport.objects.filter(
-            Q(composition__project__project__owner=user) |
-            Q(composition__project__project__team__members=user)
+            Q(composition__project__project__user=user) |
+            Q(composition__project__project__collaborators=user)
         ).distinct()
 
 
@@ -489,6 +489,6 @@ class AnimationSequenceViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return AnimationSequence.objects.filter(
-            Q(composition__project__project__owner=user) |
-            Q(composition__project__project__team__members=user)
+            Q(composition__project__project__user=user) |
+            Q(composition__project__project__collaborators=user)
         ).distinct()

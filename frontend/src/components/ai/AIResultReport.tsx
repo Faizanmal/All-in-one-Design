@@ -9,5 +9,6 @@ export function AIResultReport({ value }: { value: unknown }) {
       <div key={key}><dt className="font-medium capitalize">{key.replace(/_/g, ' ')}</dt><dd className="text-muted-foreground"><AIResultReport value={item} /></dd></div>
     ))}</dl>;
   }
+  if (typeof value === 'string' && /^https?:\/\//i.test(value)) return <a className="break-all text-primary underline" href={value} target="_blank" rel="noopener noreferrer">{value}</a>;
   return <span className="whitespace-pre-wrap">{typeof value === 'boolean' ? (value ? 'Yes' : 'No') : String(value)}</span>;
 }

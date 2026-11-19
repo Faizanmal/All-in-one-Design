@@ -5,7 +5,21 @@ from .models import (
 )
 
 
-class AgencyMemberSerializer(serializers.ModelSerializer):
+class AgencyScopedSerializer(serializers.ModelSerializer):
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        view = self.context.get('view')
+        agency_id = getattr(view, 'kwargs', {}).get('agency_pk')
+        if agency_id:
+            for name, value in attrs.items():
+                if name == 'agency' and str(value.pk) != str(agency_id):
+                    raise serializers.ValidationError({'agency': 'Choose the selected agency.'})
+                if getattr(value, 'agency_id', None) is not None and str(value.agency_id) != str(agency_id):
+                    raise serializers.ValidationError({name: 'This record belongs to another agency.'})
+        return attrs
+
+
+class AgencyMemberSerializer(AgencyScopedSerializer):
     user_email = serializers.ReadOnlyField(source='user.email')
     user_name = serializers.ReadOnlyField(source='user.get_full_name')
     
@@ -18,7 +32,7 @@ class AgencyMemberSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'joined_at']
 
 
-class AgencySerializer(serializers.ModelSerializer):
+class AgencySerializer(AgencyScopedSerializer):
     owner_name = serializers.ReadOnlyField(source='owner.username')
     member_count = serializers.SerializerMethodField()
     client_count = serializers.SerializerMethodField()
@@ -45,13 +59,13 @@ class AgencySerializer(serializers.ModelSerializer):
         return obj.clients.count()
 
 
-class AgencyCreateSerializer(serializers.ModelSerializer):
+class AgencyCreateSerializer(AgencyScopedSerializer):
     class Meta:
         model = Agency
         fields = ['name', 'slug', 'description', 'email', 'website']
 
 
-class ClientPortalSerializer(serializers.ModelSerializer):
+class ClientPortalSerializer(AgencyScopedSerializer):
     class Meta:
         model = ClientPortal
         fields = [
@@ -63,7 +77,7 @@ class ClientPortalSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'access_token', 'last_accessed', 'access_count', 'created_at']
 
 
-class ClientSerializer(serializers.ModelSerializer):
+class ClientSerializer(AgencyScopedSerializer):
     portal = ClientPortalSerializer(read_only=True)
     feedback_count = serializers.SerializerMethodField()
     
@@ -81,7 +95,7 @@ class ClientSerializer(serializers.ModelSerializer):
         return obj.feedback.count()
 
 
-class ClientFeedbackSerializer(serializers.ModelSerializer):
+class ClientFeedbackSerializer(AgencyScopedSerializer):
     client_name = serializers.ReadOnlyField(source='client.name')
     
     class Meta:
@@ -94,7 +108,7 @@ class ClientFeedbackSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'created_at']
 
 
-class APIKeySerializer(serializers.ModelSerializer):
+class APIKeySerializer(AgencyScopedSerializer):
     class Meta:
         model = APIKey
         fields = [
@@ -106,7 +120,7 @@ class APIKeySerializer(serializers.ModelSerializer):
         extra_kwargs = {'secret': {'write_only': True}}
 
 
-class AgencyBillingSerializer(serializers.ModelSerializer):
+class AgencyBillingSerializer(AgencyScopedSerializer):
     class Meta:
         model = AgencyBilling
         fields = [
@@ -118,7 +132,7 @@ class AgencyBillingSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'current_usage', 'created_at', 'updated_at']
 
 
-class AgencyInvoiceSerializer(serializers.ModelSerializer):
+class AgencyInvoiceSerializer(AgencyScopedSerializer):
     client_name = serializers.ReadOnlyField(source='client.name')
     
     class Meta:
@@ -132,7 +146,7 @@ class AgencyInvoiceSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'invoice_number', 'pdf_file', 'created_at']
 
 
-class BrandLibrarySerializer(serializers.ModelSerializer):
+class BrandLibrarySerializer(AgencyScopedSerializer):
     class Meta:
         model = BrandLibrary
         fields = [

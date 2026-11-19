@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 vi.mock('sonner', () => ({
@@ -29,16 +29,38 @@ vi.mock('@/lib/auth-context', () => ({
 }));
 
 import SettingsPage from '@/app/settings/page';
+import api from '@/lib/design-api';
+vi.mock('@/lib/design-api', () => ({ default: { get: vi.fn(), patch: vi.fn(), post: vi.fn() } }));
 
 describe('SettingsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(api.get).mockImplementation(async url => ({ data: url.includes('preferences') ? { theme: 'system', auto_save: true, email_notifications: true } : { first_name: 'Test', last_name: 'User', company: '', email: 'test@example.com', avatar_url: '' } }));
   });
 
   it('renders the settings page', () => {
     render(<SettingsPage />);
     const heading = screen.queryByText(/settings/i) || document.querySelector('h1');
     expect(heading).toBeDefined();
+  });
+
+  it('saves the actual profile through the account API', async () => {
+    render(<SettingsPage />);
+    await waitFor(() => expect(screen.getByLabelText('first name')).toHaveValue('Test'));
+    fireEvent.change(screen.getByLabelText('first name'), { target: { value: 'Updated' } });
+    vi.mocked(api.patch).mockResolvedValue({ data: {} });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await screen.findByText('Settings saved successfully.');
+    expect(api.patch).toHaveBeenCalledWith('/v1/auth/users/me/', expect.objectContaining({ first_name: 'Updated' }));
+  });
+
+  it('shows server validation errors and preserves unsaved edits', async () => {
+    render(<SettingsPage />);
+    await waitFor(() => expect(screen.getByLabelText('first name')).toHaveValue('Test'));
+    vi.mocked(api.patch).mockRejectedValue({ response: { data: { errors: [{ attr: 'avatar_url', detail: 'Enter a valid URL.' }] } } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Enter a valid URL.');
+    expect(screen.queryByText('Settings saved successfully.')).not.toBeInTheDocument();
   });
 
   it('renders tab navigation', () => {
@@ -56,8 +78,7 @@ describe('SettingsPage', () => {
 
   it('renders save button', () => {
     render(<SettingsPage />);
-    const saveButton = screen.queryByText(/save/i);
-    expect(saveButton).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Save Changes' })).toBeInTheDocument();
   });
 
   it('renders notification toggles', async () => {

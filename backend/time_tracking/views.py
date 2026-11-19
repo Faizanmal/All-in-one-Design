@@ -33,7 +33,9 @@ class TimeTrackerViewSet(viewsets.ModelViewSet):
     
     def perform_create(self, serializer):
         # Stop any active timers first
-        TimeTracker.objects.filter(user=self.request.user, is_active=True).delete()
+        if TimeTracker.objects.filter(user=self.request.user, is_active=True).exists():
+            from rest_framework.exceptions import ValidationError
+            raise ValidationError('Stop or discard the current timer before starting another.')
         serializer.save(user=self.request.user)
     
     @action(detail=False, methods=['get'])
@@ -168,7 +170,7 @@ class TaskViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         queryset = Task.objects.filter(
-            Q(project__owner=self.request.user) |
+            Q(project__user=self.request.user) |
             Q(project__collaborators=self.request.user) |
             Q(assignee=self.request.user)
         ).distinct()

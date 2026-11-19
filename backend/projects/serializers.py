@@ -1,5 +1,6 @@
 from rest_framework import serializers
 from .models import Project, DesignComponent, ProjectVersion, ExportTemplate, ExportJob
+from .workspace_data import preserve_workspace_data
 
 
 class DesignComponentSerializer(serializers.ModelSerializer):
@@ -20,6 +21,11 @@ class ProjectSerializer(serializers.ModelSerializer):
     
     def get_collaborator_names(self, obj):
         return [user.username for user in obj.collaborators.all()]
+
+    def update(self, instance, validated_data):
+        if 'design_data' in validated_data:
+            validated_data['design_data'] = preserve_workspace_data(instance.design_data, validated_data['design_data'])
+        return super().update(instance, validated_data)
 
 
 class ProjectCreateSerializer(serializers.ModelSerializer):

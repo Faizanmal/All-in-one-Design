@@ -1,6 +1,7 @@
 from rest_framework import viewsets, status, permissions
 from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
+from rest_framework.negotiation import DefaultContentNegotiation
 from django.shortcuts import get_object_or_404
 import json
 
@@ -14,6 +15,14 @@ from .serializers import (
     StyleGuideSerializer, DocumentationPageSerializer,
     DesignSystemExportSerializer
 )
+
+
+class TokenExportNegotiation(DefaultContentNegotiation):
+    def filter_renderers(self, renderers, format):
+        # Token output formats share the query parameter normally used by DRF.
+        if format in ('css', 'scss', 'js'):
+            return renderers
+        return super().filter_renderers(renderers, format)
 
 
 class DesignSystemViewSet(viewsets.ModelViewSet):
@@ -94,7 +103,7 @@ class DesignSystemViewSet(viewsets.ModelViewSet):
         
         return Response(DesignSystemDetailSerializer(new_system, context={'request': request}).data)
     
-    @action(detail=True, methods=['get'])
+    @action(detail=True, methods=['get'], content_negotiation_class=TokenExportNegotiation)
     def export_tokens(self, request, pk=None):
         """Export tokens in various formats"""
         design_system = self.get_object()
@@ -318,6 +327,13 @@ class StyleGuideViewSet(viewsets.ModelViewSet):
     """ViewSet for managing style guides"""
     serializer_class = StyleGuideSerializer
     permission_classes = [permissions.IsAuthenticated]
+
+    def perform_create(self, serializer):
+        from rest_framework.exceptions import ValidationError
+        design_system = get_object_or_404(DesignSystem, pk=self.kwargs['design_system_pk'], user=self.request.user)
+        if StyleGuide.objects.filter(design_system=design_system).exists():
+            raise ValidationError('This design system already has guidelines. Edit the existing guide.')
+        serializer.save(design_system=design_system)
     
     def get_queryset(self):
         design_system_id = self.kwargs.get('design_system_pk')

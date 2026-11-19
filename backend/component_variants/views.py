@@ -38,14 +38,14 @@ class ComponentSetViewSet(viewsets.ModelViewSet):
     
     def get_queryset(self):
         user = self.request.user
-        return ComponentSet.objects.filter(
-            Q(project__owner=user) | 
-            Q(project__team__members=user) |
-            Q(is_published=True)
-        ).distinct().prefetch_related('properties', 'variants')
+        access = Q(user=user) | Q(project__user=user) | Q(project__collaborators=user)
+        if self.request.method in ('GET', 'HEAD', 'OPTIONS'):
+            access |= Q(is_published=True, is_public=True)
+        return ComponentSet.objects.filter(access).distinct().prefetch_related('properties', 'variants')
     
+
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        serializer.save(user=self.request.user)
     
     @action(detail=True, methods=['post'])
     def add_property(self, request, pk=None):
@@ -135,15 +135,16 @@ class ComponentPropertyViewSet(viewsets.ModelViewSet):
     serializer_class = ComponentPropertySerializer
     permission_classes = [IsAuthenticated]
     filter_backends = [DjangoFilterBackend, filters.OrderingFilter]
-    filterset_fields = ['component_set', 'property_type', 'is_required']
+    filterset_fields = ['component_set', 'property_type', 'is_hidden']
     ordering_fields = ['order', 'name']
     ordering = ['order']
     
     def get_queryset(self):
         user = self.request.user
         return ComponentProperty.objects.filter(
-            Q(component_set__project__owner=user) |
-            Q(component_set__project__team__members=user)
+            Q(component_set__user=user) |
+            Q(component_set__project__user=user) |
+            Q(component_set__project__collaborators=user)
         ).distinct()
     
     @action(detail=True, methods=['post'])
@@ -177,8 +178,9 @@ class PropertyOptionViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return PropertyOption.objects.filter(
-            Q(property__component_set__project__owner=user) |
-            Q(property__component_set__project__team__members=user)
+            Q(property__component_set__user=user) |
+            Q(property__component_set__project__user=user) |
+            Q(property__component_set__project__collaborators=user)
         ).distinct()
 
 
@@ -187,28 +189,24 @@ class ComponentVariantViewSet(viewsets.ModelViewSet):
     serializer_class = ComponentVariantSerializer
     permission_classes = [IsAuthenticated]
     filter_backends = [DjangoFilterBackend, filters.SearchFilter, filters.OrderingFilter]
-    filterset_fields = ['component_set', 'is_default']
-    search_fields = ['name', 'description']
-    ordering = ['order']
+    filterset_fields = ['component_set', 'is_base']
+    search_fields = ['name']
+    ordering = ['name']
     
     def get_queryset(self):
         user = self.request.user
         return ComponentVariant.objects.filter(
-            Q(component_set__project__owner=user) |
-            Q(component_set__project__team__members=user)
-        ).distinct().prefetch_related('overrides', 'interactive_states', 'slots')
+            Q(component_set__user=user) |
+            Q(component_set__project__user=user) |
+            Q(component_set__project__collaborators=user)
+        ).distinct().prefetch_related('overrides', 'interactive_states')
     
     @action(detail=True, methods=['post'])
     def set_default(self, request, pk=None):
         """Set this variant as the default."""
         variant = self.get_object()
-        # Unset current default
-        ComponentVariant.objects.filter(
-            component_set=variant.component_set,
-            is_default=True
-        ).update(is_default=False)
-        variant.is_default = True
-        variant.save()
+        variant.component_set.default_variant = variant
+        variant.component_set.save(update_fields=['default_variant'])
         return Response({'status': 'set as default'})
     
     @action(detail=True, methods=['post'])
@@ -229,13 +227,10 @@ class ComponentVariantViewSet(viewsets.ModelViewSet):
         """Duplicate this variant."""
         variant = self.get_object()
         new_variant = ComponentVariant.objects.create(
-            component_set=variant.component_set,
-            name=f"{variant.name} (copy)",
-            description=variant.description,
-            property_values=variant.property_values,
-            base_node_data=variant.base_node_data,
-            style_overrides=variant.style_overrides,
-            order=variant.order + 1,
+            component_set=variant.component_set, name=f"{variant.name} (copy)",
+            property_values=variant.property_values, design_data=variant.design_data,
+            position_x=variant.position_x + 20, position_y=variant.position_y + 20,
+            width=variant.width, height=variant.height,
         )
         return Response(ComponentVariantSerializer(new_variant).data, status=status.HTTP_201_CREATED)
 
@@ -250,8 +245,9 @@ class VariantOverrideViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return VariantOverride.objects.filter(
-            Q(variant__component_set__project__owner=user) |
-            Q(variant__component_set__project__team__members=user)
+            Q(variant__component_set__user=user) |
+            Q(variant__component_set__project__user=user) |
+            Q(variant__component_set__project__collaborators=user)
         ).distinct()
 
 
@@ -266,12 +262,12 @@ class ComponentInstanceViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return ComponentInstance.objects.filter(
-            Q(variant__component_set__project__owner=user) |
-            Q(variant__component_set__project__team__members=user)
+            Q(project__user=user) |
+            Q(project__collaborators=user)
         ).distinct().select_related('variant', 'variant__component_set')
     
     def perform_create(self, serializer):
-        serializer.save(created_by=self.request.user)
+        serializer.save(user=self.request.user)
     
     @action(detail=True, methods=['post'])
     def swap_variant(self, request, pk=None):
@@ -320,13 +316,14 @@ class InteractiveStateViewSet(viewsets.ModelViewSet):
     serializer_class = InteractiveStateSerializer
     permission_classes = [IsAuthenticated]
     filter_backends = [DjangoFilterBackend]
-    filterset_fields = ['variant', 'state_type', 'is_enabled']
+    filterset_fields = ['variant', 'state_type']
     
     def get_queryset(self):
         user = self.request.user
         return InteractiveState.objects.filter(
-            Q(variant__component_set__project__owner=user) |
-            Q(variant__component_set__project__team__members=user)
+            Q(variant__component_set__user=user) |
+            Q(variant__component_set__project__user=user) |
+            Q(variant__component_set__project__collaborators=user)
         ).distinct()
 
 
@@ -341,6 +338,7 @@ class ComponentSlotViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return ComponentSlot.objects.filter(
-            Q(variant__component_set__project__owner=user) |
-            Q(variant__component_set__project__team__members=user)
+            Q(variant__component_set__user=user) |
+            Q(variant__component_set__project__user=user) |
+            Q(variant__component_set__project__collaborators=user)
         ).distinct()

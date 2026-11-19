@@ -21,9 +21,27 @@ from .serializers import (
 )
 
 
+class AgencyResourceAccess:
+    def initial(self, request, *args, **kwargs):
+        super().initial(request, *args, **kwargs)
+        agency_id = kwargs.get('agency_pk')
+        if agency_id:
+            agency = get_object_or_404(Agency.objects.filter(models.Q(owner=request.user) | models.Q(members__user=request.user)).distinct(), pk=agency_id)
+            if request.method not in ('GET', 'HEAD', 'OPTIONS') and agency.owner_id != request.user.id and not agency.members.filter(user=request.user, role__in=['admin', 'manager']).exists():
+                from rest_framework.exceptions import PermissionDenied
+                raise PermissionDenied('Only agency managers can change these records.')
+
+
 class AgencyViewSet(viewsets.ModelViewSet):
     """ViewSet for managing agencies"""
     permission_classes = [permissions.IsAuthenticated]
+
+    def get_object(self):
+        agency = super().get_object()
+        if self.request.method not in ('GET', 'HEAD', 'OPTIONS') and agency.owner_id != self.request.user.id and not agency.members.filter(user=self.request.user, role__in=['admin', 'manager']).exists():
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied('Only agency managers can change agency settings.')
+        return agency
     
     def get_queryset(self):
         # Get agencies owned by user or where user is a member
@@ -147,7 +165,7 @@ class AgencyViewSet(viewsets.ModelViewSet):
         })
 
 
-class ClientViewSet(viewsets.ModelViewSet):
+class ClientViewSet(AgencyResourceAccess, viewsets.ModelViewSet):
     """ViewSet for managing clients"""
     serializer_class = ClientSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -199,7 +217,7 @@ class ClientViewSet(viewsets.ModelViewSet):
         return Response(ClientFeedbackSerializer(feedback, many=True).data)
 
 
-class ClientPortalViewSet(viewsets.ModelViewSet):
+class ClientPortalViewSet(AgencyResourceAccess, viewsets.ModelViewSet):
     """ViewSet for client portal settings"""
     serializer_class = ClientPortalSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -209,7 +227,7 @@ class ClientPortalViewSet(viewsets.ModelViewSet):
         return ClientPortal.objects.filter(client__agency_id=agency_id)
 
 
-class ClientFeedbackViewSet(viewsets.ModelViewSet):
+class ClientFeedbackViewSet(AgencyResourceAccess, viewsets.ModelViewSet):
     """ViewSet for client feedback"""
     serializer_class = ClientFeedbackSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -229,7 +247,7 @@ class ClientFeedbackViewSet(viewsets.ModelViewSet):
         return Response({'status': 'resolved'})
 
 
-class APIKeyViewSet(viewsets.ModelViewSet):
+class APIKeyViewSet(AgencyResourceAccess, viewsets.ModelViewSet):
     """ViewSet for API key management"""
     serializer_class = APIKeySerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -278,7 +296,7 @@ class APIKeyViewSet(viewsets.ModelViewSet):
         })
 
 
-class AgencyBillingViewSet(viewsets.ModelViewSet):
+class AgencyBillingViewSet(AgencyResourceAccess, viewsets.ModelViewSet):
     """ViewSet for agency billing"""
     serializer_class = AgencyBillingSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -288,7 +306,7 @@ class AgencyBillingViewSet(viewsets.ModelViewSet):
         return AgencyBilling.objects.filter(agency_id=agency_id)
 
 
-class AgencyInvoiceViewSet(viewsets.ModelViewSet):
+class AgencyInvoiceViewSet(AgencyResourceAccess, viewsets.ModelViewSet):
     """ViewSet for agency invoices"""
     serializer_class = AgencyInvoiceSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -343,7 +361,7 @@ class AgencyInvoiceViewSet(viewsets.ModelViewSet):
         return Response({'status': 'paid'})
 
 
-class BrandLibraryViewSet(viewsets.ModelViewSet):
+class BrandLibraryViewSet(AgencyResourceAccess, viewsets.ModelViewSet):
     """ViewSet for brand libraries"""
     serializer_class = BrandLibrarySerializer
     permission_classes = [permissions.IsAuthenticated]

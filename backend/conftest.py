@@ -12,6 +12,11 @@ from django.contrib.auth.models import User
 from rest_framework.test import APIClient
 from rest_framework.authtoken.models import Token
 from rest_framework_simplejwt.tokens import RefreshToken
+from django.urls import get_resolver
+
+# Feature URLs import supplementary model modules. Register them before pytest
+# builds a database so --nomigrations includes their reverse-relation tables.
+get_resolver().url_patterns
 
 
 @pytest.fixture(scope='session')

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
   MousePointer2,
   Hand,
@@ -55,7 +55,7 @@ interface Size {
   height: number;
 }
 
-interface WhiteboardElement {
+export interface WhiteboardElement {
   id: string;
   type: 'sticky' | 'shape' | 'text' | 'image' | 'connector' | 'drawing';
   position: Point;
@@ -173,6 +173,7 @@ const ToolButton: React.FC<ToolButtonProps> = ({ icon, isActive, onClick, title,
     <TooltipTrigger asChild>
       <button
         onClick={onClick}
+        aria-label={title}
         disabled={disabled}
         className={`p-2 rounded-lg transition-all ${isActive
           ? 'bg-blue-600 text-white shadow-lg'
@@ -581,6 +582,8 @@ const ColorPicker: React.FC<ColorPickerProps> = ({ colors, selected, onSelect })
 // Main Whiteboard Component
 interface WhiteboardCanvasProps {
   whiteboardId?: string;
+  initialElements?: WhiteboardElement[];
+  onElementsChange?: (elements: WhiteboardElement[]) => void;
   onSave?: (elements: WhiteboardElement[]) => void;
   onShare?: () => void;
   collaborators?: { id: string; name: string; color: string }[];
@@ -588,83 +591,14 @@ interface WhiteboardCanvasProps {
 
 export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   whiteboardId: _whiteboardId,
+  initialElements = [],
+  onElementsChange,
   onSave: _onSave,
   onShare,
   collaborators = [],
 }) => {
-  // Demo data
-  const demoElements: WhiteboardElement[] = useMemo(() => [
-    {
-      id: 'sticky-1',
-      type: 'sticky',
-      position: { x: 100, y: 100 },
-      size: { width: 200, height: 200 },
-      rotation: -2,
-      zIndex: 1,
-      isLocked: false,
-      data: {
-        type: 'sticky',
-        content: 'Brainstorm ideas for the new feature',
-        color: STICKY_COLORS[0],
-        author: 'John Doe',
-        votes: 5,
-        votedBy: ['user-2', 'user-3'],
-      } as StickyNoteData,
-    },
-    {
-      id: 'sticky-2',
-      type: 'sticky',
-      position: { x: 350, y: 120 },
-      size: { width: 200, height: 200 },
-      rotation: 1,
-      zIndex: 2,
-      isLocked: false,
-      data: {
-        type: 'sticky',
-        content: 'User research findings:\n- Users want faster load times\n- Mobile-first approach needed',
-        color: STICKY_COLORS[2],
-        author: 'Jane Smith',
-        votes: 8,
-        votedBy: ['user-1', 'user-3', 'user-4'],
-      } as StickyNoteData,
-    },
-    {
-      id: 'shape-1',
-      type: 'shape',
-      position: { x: 600, y: 150 },
-      size: { width: 150, height: 100 },
-      rotation: 0,
-      zIndex: 3,
-      isLocked: false,
-      data: {
-        type: 'shape',
-        shape: 'rectangle',
-        fill: '#3B82F620',
-        stroke: '#3B82F6',
-        strokeWidth: 2,
-      } as ShapeData,
-    },
-    {
-      id: 'text-1',
-      type: 'text',
-      position: { x: 100, y: 350 },
-      size: { width: 300, height: 40 },
-      rotation: 0,
-      zIndex: 4,
-      isLocked: false,
-      data: {
-        type: 'text',
-        content: 'Project Timeline',
-        fontSize: 24,
-        fontWeight: 'bold',
-        fontStyle: 'normal',
-        textAlign: 'left',
-        color: '#ffffff',
-      } as TextData,
-    },
-  ], []);
-
-  const [elements, setElements] = useState<WhiteboardElement[]>(demoElements);
+  const [elements, setElements] = useState<WhiteboardElement[]>(initialElements);
+  useEffect(() => { onElementsChange?.(elements); }, [elements, onElementsChange]);
   const [state, setState] = useState<CanvasState>({
     zoom: 1,
     pan: { x: 0, y: 0 },
@@ -676,8 +610,15 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
   const [showGrid, setShowGrid] = useState(true);
   const [stickyColor, setStickyColor] = useState(STICKY_COLORS[0]);
   const [shapeColor, _setShapeColor] = useState(SHAPE_COLORS[0]);
-  const [history, setHistory] = useState<WhiteboardElement[][]>([demoElements]);
+  const [history, setHistory] = useState<WhiteboardElement[][]>([initialElements]);
   const [historyIndex, setHistoryIndex] = useState(0);
+  const [secondsLeft, setSecondsLeft] = useState(0);
+  useEffect(() => {
+    if (secondsLeft <= 0) return;
+    const timer = setTimeout(() => setSecondsLeft(value => value - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [secondsLeft]);
+  const gesture = useRef<{ id?: string; x: number; y: number; pan: Point; position?: Point; draw?: boolean } | null>(null);
 
   const canvasRef = useRef<HTMLDivElement>(null);
   const currentUserId = 'current-user';
@@ -781,8 +722,21 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
     if (!canvasRef.current) return;
     const rect = canvasRef.current.getBoundingClientRect();
-    const x = (e.clientX - rect.left - state.pan.x) / state.zoom;
-    const y = (e.clientY - rect.top - state.pan.y) / state.zoom;
+    const x = (e.clientX - rect.left) / state.zoom;
+    const y = (e.clientY - rect.top) / state.zoom;
+    if (state.tool === 'arrow') {
+      const element: WhiteboardElement = { id: generateId(), type: 'connector', position: { x, y }, size: { width: 120, height: 60 }, rotation: 0, zIndex: elements.length + 1, isLocked: false, data: { type: 'connector', startPoint: { x, y }, endPoint: { x: x + 120, y: y + 60 }, lineStyle: 'solid', arrowStart: false, arrowEnd: true, color: shapeColor, strokeWidth: 2 } };
+      const next = [...elements, element]; setElements(next); pushHistory(next);
+      return;
+    }
+    if (state.tool === 'comment') {
+      const content = window.prompt('Add a note at this position');
+      if (content?.trim()) {
+        const next: WhiteboardElement[] = [...elements, { id: generateId(), type: 'sticky', position: { x, y }, size: { width: 200, height: 160 }, rotation: 0, zIndex: elements.length + 1, isLocked: false, data: { type: 'sticky', content, color: stickyColor, author: 'Note', votes: 0, votedBy: [] } }];
+        setElements(next); pushHistory(next);
+      }
+      return;
+    }
 
     if (state.tool === 'sticky') {
       const newSticky: WhiteboardElement = {
@@ -923,6 +877,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
         <div className="flex items-center justify-between px-4 py-2 bg-gray-900 border-b border-gray-800">
           <div className="flex items-center gap-2">
             <h3 className="text-sm font-semibold text-white">Whiteboard</h3>
+            {secondsLeft > 0 && <Badge aria-label="Timer remaining">{Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, '0')}</Badge>}
             {elements.length > 0 && (
               <Badge variant="secondary" className="text-[10px] bg-gray-700 text-gray-300">
                 {elements.length} elements
@@ -1010,6 +965,7 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
                   onClick={() => {
                     if (confirm('Clear all elements? This cannot be undone.')) {
                       setElements([]);
+                      pushHistory([]);
                     }
                   }}
                 >
@@ -1115,9 +1071,13 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
 
             <ToolButton
               icon={<Timer size={18} />}
-              isActive={false}
-              onClick={() => { }}
-              title="Timer"
+              isActive={secondsLeft > 0}
+              onClick={() => {
+                if (secondsLeft > 0) { setSecondsLeft(0); return; }
+                const minutes = Number(window.prompt('Timer duration in minutes', '5'));
+                if (Number.isFinite(minutes) && minutes > 0) setSecondsLeft(Math.min(Math.round(minutes * 60), 86400));
+              }}
+              title={secondsLeft > 0 ? `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')} remaining; click to stop` : 'Timer'}
             />
 
             <div className="w-full h-px bg-gray-700 my-1" />
@@ -1151,8 +1111,37 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
             {/* Canvas Content */}
             <div
               ref={canvasRef}
+              role="application"
+              aria-label="Whiteboard canvas"
               className="absolute inset-0 cursor-crosshair"
               onClick={handleCanvasClick}
+              onPointerDown={event => {
+                if ((event.target as HTMLElement).closest('input,textarea,button')) return;
+                const rect = event.currentTarget.getBoundingClientRect();
+                const point = { x: (event.clientX - rect.left) / state.zoom, y: (event.clientY - rect.top) / state.zoom };
+                const hit = [...elements].sort((a, b) => b.zIndex - a.zIndex).find(item => !item.isLocked && point.x >= item.position.x && point.y >= item.position.y && point.x <= item.position.x + item.size.width && point.y <= item.position.y + item.size.height);
+                if (state.tool === 'eraser') {
+                  if (hit) { const next = elements.filter(item => item.id !== hit.id); setElements(next); pushHistory(next); }
+                  return;
+                }
+                if (state.tool === 'draw') {
+                  const id = generateId();
+                  setElements([...elements, { id, type: 'drawing', position: point, size: { width: 1, height: 1 }, rotation: 0, zIndex: elements.length + 1, isLocked: false, data: { type: 'drawing', points: [{ x: 0, y: 0 }], color: shapeColor, strokeWidth: 3 } }]);
+                  gesture.current = { id, x: event.clientX, y: event.clientY, pan: state.pan, position: point, draw: true };
+                } else if (state.tool === 'pan' || (state.tool === 'select' && hit && hit.type !== 'connector')) {
+                  gesture.current = { id: state.tool === 'select' ? hit?.id : undefined, position: hit?.position, x: event.clientX, y: event.clientY, pan: state.pan };
+                } else return;
+                event.currentTarget.setPointerCapture(event.pointerId);
+              }}
+              onPointerMove={event => {
+                const active = gesture.current;
+                if (!active) return;
+                const dx = (event.clientX - active.x) / state.zoom, dy = (event.clientY - active.y) / state.zoom;
+                if (!active.id) setState(previous => ({ ...previous, pan: { x: active.pan.x + dx * state.zoom, y: active.pan.y + dy * state.zoom } }));
+                else setElements(previous => previous.map(item => item.id !== active.id ? item : active.draw ? { ...item, size: { width: Math.max(item.size.width, dx), height: Math.max(item.size.height, dy) }, data: { ...item.data as DrawingData, points: [...(item.data as DrawingData).points, { x: dx, y: dy }] } } : { ...item, position: { x: (active.position?.x ?? 0) + dx, y: (active.position?.y ?? 0) + dy } }));
+              }}
+              onPointerUp={() => { if (gesture.current?.id) pushHistory(elements); gesture.current = null; }}
+              onPointerCancel={() => { gesture.current = null; }}
               style={{
                 transform: `translate(${state.pan.x}px, ${state.pan.y}px) scale(${state.zoom})`,
                 transformOrigin: '0 0',
@@ -1160,6 +1149,10 @@ export const WhiteboardCanvas: React.FC<WhiteboardCanvasProps> = ({
             >
               {elements.map((element) => {
                 switch (element.type) {
+                  case 'drawing': {
+                    const data = element.data as DrawingData;
+                    return <svg key={element.id} className="absolute overflow-visible pointer-events-none" style={{ left: element.position.x, top: element.position.y, zIndex: element.zIndex }} width={1} height={1}><polyline points={data.points.map(point => `${point.x},${point.y}`).join(' ')} fill="none" stroke={data.color} strokeWidth={data.strokeWidth} strokeLinecap="round" strokeLinejoin="round" /></svg>;
+                  }
                   case 'sticky':
                     return (
                       <StickyNoteElement

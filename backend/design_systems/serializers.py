@@ -43,7 +43,7 @@ class ComponentDefinitionSerializer(serializers.ModelSerializer):
             'related_components', 'tags', 'version', 'variant_instances',
             'created_at', 'updated_at'
         ]
-        read_only_fields = ['id', 'created_at', 'updated_at']
+        read_only_fields = ['id', 'design_system', 'created_at', 'updated_at']
 
 
 class StyleGuideSerializer(serializers.ModelSerializer):
@@ -121,7 +121,7 @@ class DesignSystemDetailSerializer(serializers.ModelSerializer):
 class DesignSystemCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = DesignSystem
-        fields = ['name', 'description', 'team', 'is_public', 'tags']
+        fields = ['name', 'description', 'team', 'is_public', 'tags', 'version', 'logo', 'favicon']
 
 
 class DesignSystemExportSerializer(serializers.ModelSerializer):
