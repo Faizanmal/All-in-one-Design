@@ -1,0 +1,10 @@
+{
+  "id": "brand-system-acme",
+  "name": "Acme Brand",
+  "version": "2.4.0",
+  "tokens": [
+    { "id": "t-primary", "name": "primary", "category": "color", "token_type": "color", "value": { "hex": "#155EEF" }, "group": "brand" },
+    { "id": "t-body", "name": "body", "category": "font", "token_type": "font-family", "value": { "fontFamily": "Inter" }, "group": "typography" },
+    { "id": "t-size", "name": "heading", "category": "font", "token_type": "typography", "value": { "fontSize": 32, "fontWeight": 700 }, "group": "typography" }
+  ]
+}

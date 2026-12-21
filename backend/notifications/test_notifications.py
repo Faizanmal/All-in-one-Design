@@ -2,8 +2,9 @@
 Tests for notifications models and views.
 """
 import pytest
+from types import SimpleNamespace
 from rest_framework import status
-from notifications.models import Notification, Webhook
+from notifications.models import Notification, Webhook, WebhookDelivery
 
 
 @pytest.fixture
@@ -81,7 +82,7 @@ class TestNotificationViewSet:
     """Tests for notification API endpoints."""
 
     def test_list_notifications(self, auth_client, notification):
-        response = auth_client.get('/api/v1/notifications/')
+        response = auth_client.get('/api/v1/notifications/notifications/')
         assert response.status_code == status.HTTP_200_OK
 
     def test_create_notification(self, auth_client, user):
@@ -95,21 +96,29 @@ class TestNotificationViewSet:
 
     def test_mark_read(self, auth_client, notification):
         response = auth_client.post(
-            f'/api/v1/notifications/{notification.id}/mark_read/'
+            f'/api/v1/notifications/notifications/{notification.id}/mark_read/'
         )
         assert response.status_code == status.HTTP_200_OK
+        notification.refresh_from_db()
+        assert notification.read is True
 
     def test_mark_all_read(self, auth_client, notification):
-        response = auth_client.post('/api/v1/notifications/mark_all_read/')
+        response = auth_client.post('/api/v1/notifications/notifications/mark_all_read/')
         assert response.status_code == status.HTTP_200_OK
+        notification.refresh_from_db()
+        assert notification.read is True
 
     def test_unread_notifications(self, auth_client, notification):
-        response = auth_client.get('/api/v1/notifications/unread/')
+        response = auth_client.get('/api/v1/notifications/notifications/unread/')
         assert response.status_code == status.HTTP_200_OK
+        assert response.data['count'] == 1
+        assert len(response.data['notifications']) == 1
 
     def test_clear_all(self, auth_client, notification):
-        response = auth_client.delete('/api/v1/notifications/clear_all/')
-        assert response.status_code in [200, 204]
+        response = auth_client.delete('/api/v1/notifications/notifications/clear_all/')
+        assert response.status_code == status.HTTP_200_OK
+        assert response.data['count'] == 1
+        assert not Notification.objects.filter(pk=notification.pk).exists()
 
     def test_notifications_unauthenticated(self, api_client, db):
         response = api_client.get('/api/v1/notifications/')
@@ -135,11 +144,20 @@ class TestWebhookViewSet:
         )
         assert response.status_code == status.HTTP_201_CREATED
 
-    def test_test_webhook(self, auth_client, webhook):
+    def test_test_webhook(self, auth_client, webhook, monkeypatch):
+        monkeypatch.setattr(
+            'notifications.tasks.requests.post',
+            lambda *args, **kwargs: SimpleNamespace(status_code=204, text='accepted'),
+        )
         response = auth_client.post(
             f'/api/v1/notifications/webhooks/{webhook.id}/test/'
         )
-        assert response.status_code in [200, 400, 500]
+        assert response.status_code == status.HTTP_200_OK
+        webhook.refresh_from_db()
+        delivery = WebhookDelivery.objects.get(webhook=webhook)
+        assert webhook.successful_deliveries == 1
+        assert delivery.status == 'success'
+        assert delivery.status_code == 204
 
     def test_webhook_deliveries(self, auth_client, webhook):
         response = auth_client.get(

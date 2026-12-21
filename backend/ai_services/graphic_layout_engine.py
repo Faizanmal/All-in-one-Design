@@ -263,7 +263,10 @@ class GraphicLayoutEngine:
 
         for line in self.wrap(headline, w, h_size, max_lines=2):
             self.text(line, x, cursor, w, h_size, fill=text, weight='bold', align=align)
-            cursor += int(h_size * 1.25)
+            # Keep declared text bounds disjoint: components use a 1.35em box.
+            # A 1.25em baseline step made multi-line headlines overlap in the
+            # editor even though their glyphs often appeared visually close.
+            cursor += int(h_size * 1.4)
         cursor += self.px(16)
 
         subhead = spec.get('subhead')

@@ -16,7 +16,7 @@ class StripeService:
     """Service class for Stripe operations."""
     
     @staticmethod
-    def create_customer(email: str, name: str, metadata: Dict[str, Any] = None) -> Optional[str]:
+    def create_customer(email: str, name: str, metadata: Dict[str, Any] = None, idempotency_key: str = None) -> Optional[str]:
         """
         Create a Stripe customer.
         
@@ -37,6 +37,7 @@ class StripeService:
                 email=email,
                 name=name,
                 metadata=metadata or {},
+                idempotency_key=idempotency_key,
             )
             logger.info(f"Created Stripe customer: {customer.id}")
             return customer.id
@@ -51,6 +52,7 @@ class StripeService:
         success_url: str,
         cancel_url: str,
         metadata: Dict[str, Any] = None,
+        idempotency_key: str = None,
     ) -> Optional[Dict[str, str]]:
         """
         Create a Stripe Checkout session for subscription.
@@ -85,6 +87,7 @@ class StripeService:
                     'metadata': metadata or {},
                 },
                 allow_promotion_codes=True,
+                idempotency_key=idempotency_key,
             )
             logger.info(f"Created checkout session: {session.id}")
             return {
@@ -171,7 +174,6 @@ class StripeService:
         if not stripe.api_key:
             logger.error("Stripe API key not configured")
             return False
-            
         try:
             stripe.Subscription.modify(
                 subscription_id,
@@ -181,6 +183,32 @@ class StripeService:
             return True
         except stripe.error.StripeError as e:
             logger.error(f"Failed to resume subscription: {e}")
+            return False
+
+    @staticmethod
+    def change_subscription_price(subscription_id: str, price_id: str, idempotency_key: str = None) -> bool:
+        """Change the first subscription item; entitlements update from verified webhook state."""
+        if not stripe.api_key:
+            logger.error('Stripe API key not configured')
+            return False
+        try:
+            current = stripe.Subscription.retrieve(subscription_id)
+            items = current.get('items') if hasattr(current, 'get') else current.items
+            data = items.get('data', []) if hasattr(items, 'get') else items.data
+            if not data:
+                logger.error('Stripe subscription has no billable item id=%s', subscription_id)
+                return False
+            first = data[0]
+            item_id = first.get('id') if hasattr(first, 'get') else first.id
+            stripe.Subscription.modify(
+                subscription_id,
+                items=[{'id': item_id, 'price': price_id}],
+                proration_behavior='create_prorations',
+                idempotency_key=idempotency_key,
+            )
+            return True
+        except stripe.error.StripeError as exc:
+            logger.error('Failed to change Stripe subscription %s: %s', subscription_id, exc)
             return False
     
     @staticmethod

@@ -229,8 +229,10 @@ class SimpleDesignAgent(_SpecAgent):
             spec = self._request_spec(SPEC_RULES, user_prompt, 0.5)
         except Exception as exc:
             logger.error('Simple spec generation failed: %s', exc)
-            spec = {}
-        return self._compose(spec, config, {'spec_received': bool(spec)})
+            raise
+        if not spec:
+            raise RuntimeError('Simple strategy received an empty AI specification')
+        return self._compose(spec, config, {'spec_received': True})
 
 
 class ModerateDesignAgent(_SpecAgent):
@@ -255,8 +257,10 @@ class ModerateDesignAgent(_SpecAgent):
             spec = self._request_spec(SPEC_RULES, user_prompt, 0.6)
         except Exception as exc:
             logger.error('Moderate spec generation failed: %s', exc)
-            spec = {}
-        return self._compose(spec, config, {'spec_received': bool(spec)})
+            raise
+        if not spec:
+            raise RuntimeError('Moderate strategy received an empty AI specification')
+        return self._compose(spec, config, {'spec_received': True})
 
 
 class AdvancedDesignAgent(_SpecAgent):
@@ -274,6 +278,9 @@ class AdvancedDesignAgent(_SpecAgent):
         # Content pass is the richer of the two; fall back to the plan if it failed.
         if not (spec.get('sections') if isinstance(spec, dict) else None):
             spec = structure
+
+        if not (isinstance(spec, dict) and spec.get('sections')):
+            raise RuntimeError('Advanced strategy could not obtain a usable AI specification')
 
         design = self._compose(spec, config, {
             'structure_received': bool(structure.get('sections')),
@@ -303,7 +310,7 @@ class AdvancedDesignAgent(_SpecAgent):
             return self._request_spec(system_prompt, user_prompt, 0.4)
         except Exception as exc:
             logger.error('Structure planning failed: %s', exc)
-            return {}
+            raise
 
     def _write_content(self, config: SmartConfig, structure: Dict[str, Any]) -> Dict[str, Any]:
         plan = normalize_spec(structure, config.prompt)
@@ -323,7 +330,7 @@ class AdvancedDesignAgent(_SpecAgent):
             return self._request_spec(SPEC_RULES, user_prompt, 0.6)
         except Exception as exc:
             logger.error('Content generation failed: %s', exc)
-            return {}
+            raise
 
     def _score(self, design: Dict[str, Any]) -> float:
         """Structural quality check. Geometry is engine-guaranteed, so this
@@ -379,21 +386,18 @@ class SmartDesignRouter:
         try:
             result = agent.generate(config)
         except Exception as exc:
-            logger.error('Agent %s failed, composing default layout: %s',
-                         complexity.value, exc)
-            result = compose_layout(
-                {}, config.canvas_width, config.canvas_height,
-                prompt=config.prompt, accent_override=config.accent(),
-            )
-            result['metadata']['strategy'] = 'engine_default'
+            # Never invent a successful-looking layout when AI is unavailable.
+            logger.error('Agent %s failed: %s', complexity.value, exc)
+            raise
 
         result.setdefault('metadata', {}).update(metadata)
         result['metadata']['complexity_level'] = complexity.value
 
-        self.cache.set(
-            config.prompt, config.canvas_width, config.canvas_height,
-            config.style, result,
-        )
+        if (result.get('metadata') or {}).get('status') != 'fallback':
+            self.cache.set(
+                config.prompt, config.canvas_width, config.canvas_height,
+                config.style, result,
+            )
 
         logger.info(
             'Design complete - strategy=%s tokens~%s components=%d sections=%s',

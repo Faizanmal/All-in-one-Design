@@ -1,5 +1,6 @@
 from django.db import models
 from django.contrib.auth.models import User
+import uuid
 
 
 class Project(models.Model):
@@ -11,6 +12,11 @@ class Project(models.Model):
     )
     
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='projects')
+    # Null keeps existing personal projects in their original user-owned scope.
+    workspace = models.ForeignKey(
+        'teams.Workspace', null=True, blank=True, on_delete=models.SET_NULL,
+        related_name='projects', db_index=True,
+    )
     name = models.CharField(max_length=255)
     description = models.TextField(blank=True)
     project_type = models.CharField(max_length=20, choices=PROJECT_TYPES)
@@ -22,6 +28,12 @@ class Project(models.Model):
     
     # Design data stored as JSON
     design_data = models.JSONField(default=dict)
+
+    # Optimistic concurrency token — increments on each successful design save
+    content_revision = models.PositiveIntegerField(
+        default=0,
+        help_text="Monotonic revision for save_design conflict detection",
+    )
     
     # AI-generated metadata
     ai_prompt = models.TextField(blank=True)
@@ -31,6 +43,9 @@ class Project(models.Model):
     # Timestamps
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    # Soft delete (recovery) — null means active
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
     
     # Collaboration
     is_public = models.BooleanField(default=False)
@@ -111,6 +126,37 @@ class ProjectVersion(models.Model):
     
     def __str__(self):
         return f"{self.project.name} v{self.version_number}"
+
+
+class CampaignVariantSet(models.Model):
+    """Owner and copy linkage for editable format variants of one campaign."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='campaign_variant_sets')
+    source_project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='campaign_variant_sets')
+    idempotency_key = models.UUIDField(null=True, blank=True)
+    shared_copy_map = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(fields=['owner', 'source_project', 'idempotency_key'], name='unique_campaign_create_request'),
+        ]
+
+
+class CampaignVariant(models.Model):
+    """A source or editable format-specific project in a campaign variant set."""
+    campaign = models.ForeignKey(CampaignVariantSet, on_delete=models.CASCADE, related_name='variants')
+    project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='campaign_variant_links')
+    format = models.CharField(max_length=64)
+    is_source = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['campaign', 'project'], name='unique_campaign_variant_project'),
+        ]
 
 
 class ExportTemplate(models.Model):

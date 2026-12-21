@@ -24,7 +24,7 @@ vi.mock('next/navigation', () => ({
 
 // Mock next/image in tests, avoid real <img> to satisfy @next/next/no-img-element lint in this file
 vi.mock('next/image', () => ({
-  default: ({ src, alt, ...props }: { src: string; alt: string; [key: string]: unknown }) => {
+  default: ({ src, alt, unoptimized: _unoptimized, ...props }: { src: string; alt: string; unoptimized?: boolean; [key: string]: unknown }) => {
     return (
       <span data-testid="mock-next-image" data-src={src} aria-label={alt} {...props} />
     );

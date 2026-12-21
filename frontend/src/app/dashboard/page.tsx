@@ -64,7 +64,9 @@ function DashboardClient() {
         description: 'Project created successfully',
       });
 
-      router.push(`/editor?project=${project.id}`);
+      // A document navigation keeps first-create routing reliable while the
+      // async project create request resolves during Next client hydration.
+      window.location.assign(`/editor?project=${project.id}`);
     } catch (error: unknown) {
       const axiosError = error as {
         response?: { data?: { detail?: string | string[]; error?: string }; status?: number };
@@ -179,7 +181,7 @@ function DashboardClient() {
         <section className="mb-8">
           <h2 className="text-xl font-semibold mb-4 dark:text-white">Create New Project</h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <Card className="hover:shadow-lg transition-shadow cursor-pointer" onClick={() => createNewProject('ui_ux')}>
+            <Card className="hover:shadow-lg transition-shadow">
               <CardHeader>
                 <Layout className="h-10 w-10 text-blue-600 mb-2" />
                 <CardTitle>UI/UX Design</CardTitle>
@@ -188,14 +190,14 @@ function DashboardClient() {
                 </CardDescription>
               </CardHeader>
               <CardFooter>
-                <Button className="w-full">
+                <Button className="w-full" onClick={() => createNewProject('ui_ux')}>
                   <Plus className="h-4 w-4 mr-2" />
                   Create UI/UX Project
                 </Button>
               </CardFooter>
             </Card>
 
-            <Card className="hover:shadow-lg transition-shadow cursor-pointer" onClick={() => createNewProject('graphic')}>
+            <Card className="hover:shadow-lg transition-shadow">
               <CardHeader>
                 <FileImage className="h-10 w-10 text-green-600 mb-2" />
                 <CardTitle>Graphic Design</CardTitle>
@@ -204,14 +206,14 @@ function DashboardClient() {
                 </CardDescription>
               </CardHeader>
               <CardFooter>
-                <Button className="w-full">
+                <Button className="w-full" onClick={() => createNewProject('graphic')}>
                   <Plus className="h-4 w-4 mr-2" />
                   Create Graphic Design
                 </Button>
               </CardFooter>
             </Card>
 
-            <Card className="hover:shadow-lg transition-shadow cursor-pointer" onClick={() => createNewProject('logo')}>
+            <Card className="hover:shadow-lg transition-shadow">
               <CardHeader>
                 <Palette className="h-10 w-10 text-purple-600 mb-2" />
                 <CardTitle>Logo Design</CardTitle>
@@ -220,7 +222,7 @@ function DashboardClient() {
                 </CardDescription>
               </CardHeader>
               <CardFooter>
-                <Button className="w-full">
+                <Button className="w-full" onClick={() => createNewProject('logo')}>
                   <Plus className="h-4 w-4 mr-2" />
                   Create Logo
                 </Button>
@@ -296,13 +298,21 @@ function DashboardClient() {
             <Card>
               <CardContent className="text-center py-12">
                 <FileImage className="h-16 w-16 text-gray-400 mx-auto mb-4" />
-                <p className="text-gray-500">
+                <p role="status" className="text-gray-500">
                   {filter === 'favorites'
                     ? 'No favorite projects yet. Star your favorite projects to see them here!'
                     : filter === 'archived'
                     ? 'No archived projects'
                     : 'No projects yet. Create your first project above!'}
                 </p>
+                {filter === 'all' && (
+                  <div className="mt-5">
+                    <p className="mb-3 text-sm text-gray-600 dark:text-gray-300">Want to try the editor first? Open a bundled, editable starter. It works without an AI key.</p>
+                    <Link href="/editor?starter=first-edit">
+                      <Button>Try the editable starter</Button>
+                    </Link>
+                  </div>
+                )}
               </CardContent>
             </Card>
           ) : (

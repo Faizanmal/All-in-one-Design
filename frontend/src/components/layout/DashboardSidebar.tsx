@@ -93,15 +93,15 @@ export function DashboardSidebar() {
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
     workspace: true,
     'design tools': true,
-    'brand & design systems': true,
-    'animation & prototyping': true,
+    'brand & design systems': false,
+    'animation & prototyping': false,
     'assets & resources': true,
-    collaboration: true,
-    'export & publishing': true,
-    integrations: true,
-    'analytics & optimization': true,
-    productivity: true,
-    'agency & whitelabel': true,
+    collaboration: false,
+    'export & publishing': false,
+    integrations: false,
+    'analytics & optimization': false,
+    productivity: false,
+    'agency & whitelabel': false,
     account: true,
   });
 
@@ -333,6 +333,12 @@ export function DashboardSidebar() {
           description: 'Manage your team',
         },
         {
+          name: 'Workspaces & roles',
+          href: '/workspaces',
+          icon: <Users className="h-5 w-5" />,
+          description: 'Manage workspace members and access roles',
+        },
+        {
           name: 'Collaboration',
           href: '/collaboration',
           icon: <Share2 className="h-5 w-5" />,
@@ -553,7 +559,10 @@ export function DashboardSidebar() {
     }));
   };
 
-  const isActive = (href: string) => pathname === href || pathname.startsWith(href);
+  const isActive = (href: string) => {
+    const route = href.split('?')[0];
+    return pathname === route || pathname.startsWith(`${route}/`);
+  };
 
   const filteredSections = sections.map((section) => ({
     ...section,
@@ -567,7 +576,7 @@ export function DashboardSidebar() {
   }));
 
   return (
-    <div className="hidden lg:flex w-72 h-screen bg-linear-to-b from-white to-gray-50 border-r border-gray-200 flex-col sticky top-0 left-0 z-40 shadow-sm">
+    <nav aria-label="Main navigation" className="hidden lg:flex w-72 h-screen bg-linear-to-b from-white to-gray-50 border-r border-gray-200 flex-col sticky top-0 left-0 z-40 shadow-sm">
       {/* Header */}
       <div className="p-5 border-b border-gray-200 bg-white">
         <div className="flex items-center justify-between mb-4">
@@ -583,6 +592,8 @@ export function DashboardSidebar() {
         <div className="relative">
           <Search className="absolute left-3 top-2.5 h-4 w-4 text-gray-400" />
           <Input
+            aria-label="Search navigation"
+            type="search"
             placeholder="Search features..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
@@ -625,15 +636,15 @@ export function DashboardSidebar() {
           {filteredSections.map((section) => (
             section.items.length > 0 && (
               <div key={section.title}>
-                <div
-                  className="flex items-center justify-between px-3 mb-3 cursor-pointer group hover:bg-gray-100 rounded-md py-1.5 transition-colors"
-                  onClick={() =>
-                    toggleSection(section.title)
-                  }
+                <button
+                  type="button"
+                  aria-expanded={searchTerm.trim().length > 0 || Boolean(expandedSections[section.title.toLowerCase()])}
+                  className="w-full flex items-center justify-between px-3 mb-3 cursor-pointer group hover:bg-gray-100 rounded-md py-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+                  onClick={() => toggleSection(section.title)}
                 >
-                  <h3 className="text-xs font-bold text-gray-600 uppercase tracking-wider flex items-center gap-2">
+                  <span className="text-xs font-bold text-gray-600 uppercase tracking-wider flex items-center gap-2">
                     {section.title}
-                  </h3>
+                  </span>
                   <ChevronDown
                     className={cn(
                       'h-4 w-4 text-gray-400 transition-transform',
@@ -641,14 +652,15 @@ export function DashboardSidebar() {
                       'transform rotate-180'
                     )}
                   />
-                </div>
+                </button>
 
-                {expandedSections[section.title.toLowerCase()] && (
-                  <div className="space-y-0.5">
+                {(searchTerm.trim().length > 0 || expandedSections[section.title.toLowerCase()]) && (
+                  <div id={`navigation-${section.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`} className="space-y-0.5">
                     {section.items.map((item) => (
                       <Link
                         key={item.href}
                         href={item.href}
+                        aria-current={isActive(item.href) ? 'page' : undefined}
                         className={cn(
                           'flex items-center gap-3 px-3 py-2.5 text-sm rounded-lg transition-all group relative',
                           isActive(item.href)
@@ -692,6 +704,11 @@ export function DashboardSidebar() {
               </div>
             )
           ))}
+          {filteredSections.every((section) => section.items.length === 0) && (
+            <p role="status" className="px-3 py-4 text-sm text-gray-600">
+              No navigation items match “{searchTerm}”. Clear the search to see all pages.
+            </p>
+          )}
         </div>
       </ScrollArea>
 
@@ -718,6 +735,6 @@ export function DashboardSidebar() {
           Sign Out
         </Button>
       </div>
-    </div>
+    </nav>
   );
 }

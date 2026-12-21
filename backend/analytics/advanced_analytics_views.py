@@ -250,12 +250,43 @@ class UserActivityLogViewSet(viewsets.ModelViewSet):
         return queryset
     
     def perform_create(self, serializer):
+        device_type = self.request.META.get('HTTP_X_DEVICE_TYPE', '')
+        if device_type not in ('desktop', 'mobile', 'tablet'):
+            device_type = ''
         serializer.save(
             user=self.request.user,
-            ip_address=self.request.META.get('REMOTE_ADDR'),
-            device_type=self.request.META.get('HTTP_X_DEVICE_TYPE', ''),
-            browser=self.request.META.get('HTTP_USER_AGENT', '')[:100]
+            details={},
+            session_id='',
+            device_type=device_type,
+            browser=''
         )
+
+    def create(self, request, *args, **kwargs):
+        from .privacy import run_with_product_analytics_consent
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        project = serializer.validated_data.get('project')
+        if project:
+            from projects.object_access import can, decide, denial_http_status
+            activity_type = serializer.validated_data.get('action_type')
+            action = (
+                'export' if activity_type == 'project_export'
+                else 'view' if activity_type in ('project_open', 'asset_use', 'template_use')
+                else 'edit'
+            )
+            if not can(request.user, project, action):
+                decision = decide(request.user, project, action)
+                return Response(decision.as_error_body(request.META.get('HTTP_X_REQUEST_ID')), status=denial_http_status(decision))
+        saved = {}
+
+        def save_log():
+            self.perform_create(serializer)
+            saved['data'] = serializer.data
+
+        if not run_with_product_analytics_consent(request.user, save_log):
+            return Response({'accepted': False, 'reason': 'product_analytics_opt_out'}, status=status.HTTP_202_ACCEPTED)
+        headers = self.get_success_headers(saved['data'])
+        return Response(saved['data'], status=status.HTTP_201_CREATED, headers=headers)
     
     @action(detail=False, methods=['get'])
     def summary(self, request):

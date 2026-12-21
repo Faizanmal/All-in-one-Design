@@ -6,6 +6,7 @@
 
 import { useEffect, useCallback, useRef } from 'react';
 import type { FabricCanvas, FabricObject, FabricEvent } from '@/types/fabric';
+import { findSnapCorrection, sceneDeltaToParent, snapThresholdInScene } from '@/lib/canvas-geometry';
 
 // we need to access the top canvas context which isn't in the default
 // FabricCanvas definition.  add a small helper type so we can avoid any.
@@ -17,6 +18,7 @@ interface AlignmentGuidesProps {
   guideColor?: string;
   snapCenter?: boolean;
   snapEdges?: boolean;
+  displayScale?: number;
 }
 
 interface GuideLine {
@@ -38,7 +40,8 @@ export function AlignmentGuides({
   snapThreshold = 8,
   guideColor = '#ff4b4b', // Figma-style red/pink
   snapCenter = true,
-  snapEdges = true
+  snapEdges = true,
+  displayScale = 1,
 }: AlignmentGuidesProps) {
   const activeGuidesRef = useRef<GuideLine[]>([]);
   const isMovingRef = useRef(false);
@@ -108,6 +111,7 @@ export function AlignmentGuides({
     if (!canvas) return { x: undefined, y: undefined, guides: [] };
 
     const objects = canvas.getObjects().filter((obj) => obj !== movingObj && obj.visible);
+    const threshold = snapThresholdInScene(snapThreshold, displayScale, canvas.viewportTransform || [1, 0, 0, 1, 0, 0]);
     const movingBounds = getObjBounds(movingObj);
     const guides: GuideLine[] = [];
 
@@ -127,11 +131,11 @@ export function AlignmentGuides({
       const cx = canvasWidth / 2;
       const cy = canvasHeight / 2;
 
-      if (Math.abs(movingBounds.center - cx) < snapThreshold) {
+      if (Math.abs(movingBounds.center - cx) < threshold) {
         snapX = cx - movingBounds.width / 2;
         guides.push({ type: 'vertical', position: cx, start: vLineStart, end: vLineEnd });
       }
-      if (Math.abs(movingBounds.middle - cy) < snapThreshold) {
+      if (Math.abs(movingBounds.middle - cy) < threshold) {
         snapY = cy - movingBounds.height / 2;
         guides.push({ type: 'horizontal', position: cy, start: vLineStart, end: vLineEnd });
       }
@@ -141,67 +145,31 @@ export function AlignmentGuides({
     objects.forEach((obj) => {
       const targetBounds = getObjBounds(obj);
 
-      // Vertical Checks (X axis)
-      const vChecks = [];
-      if (snapEdges) {
-        vChecks.push(
-          { movingPt: movingBounds.left, targetPt: targetBounds.left, offset: 0 },
-          { movingPt: movingBounds.left, targetPt: targetBounds.right, offset: 0 },
-          { movingPt: movingBounds.right, targetPt: targetBounds.left, offset: -movingBounds.width },
-          { movingPt: movingBounds.right, targetPt: targetBounds.right, offset: -movingBounds.width }
-        );
+      const correction = findSnapCorrection(movingBounds, targetBounds, threshold, { edges: snapEdges, center: snapCenter });
+      if (correction && correction.x !== 0 && snapX === undefined) {
+        snapX = movingBounds.left + correction.x;
+        const pairs = [
+          [targetBounds.left, movingBounds.left + correction.x],
+          [targetBounds.right, movingBounds.left + movingBounds.width + correction.x],
+          [targetBounds.center, movingBounds.center + correction.x],
+        ];
+        const position = pairs.sort((a, b) => Math.abs(a[0] - a[1]) - Math.abs(b[0] - b[1]))[0][0];
+        guides.push({ type: 'vertical', position, start: Math.min(movingBounds.top, targetBounds.top) - 50, end: Math.max(movingBounds.bottom, targetBounds.bottom) + 50 });
       }
-      if (snapCenter) {
-        vChecks.push(
-          { movingPt: movingBounds.center, targetPt: targetBounds.center, offset: -movingBounds.width / 2 }
-        );
-      }
-
-      for (const check of vChecks) {
-        if (Math.abs(check.movingPt - check.targetPt) < snapThreshold && snapX === undefined) {
-          snapX = check.targetPt + check.offset;
-          guides.push({
-            type: 'vertical',
-            position: check.targetPt,
-            start: Math.min(movingBounds.top, targetBounds.top) - 50,
-            end: Math.max(movingBounds.bottom, targetBounds.bottom) + 50
-          });
-          break; // Prevent multiple X snaps to the same object
-        }
-      }
-
-      // Horizontal Checks (Y axis)
-      const hChecks = [];
-      if (snapEdges) {
-        hChecks.push(
-          { movingPt: movingBounds.top, targetPt: targetBounds.top, offset: 0 },
-          { movingPt: movingBounds.top, targetPt: targetBounds.bottom, offset: 0 },
-          { movingPt: movingBounds.bottom, targetPt: targetBounds.top, offset: -movingBounds.height },
-          { movingPt: movingBounds.bottom, targetPt: targetBounds.bottom, offset: -movingBounds.height }
-        );
-      }
-      if (snapCenter) {
-        hChecks.push(
-          { movingPt: movingBounds.middle, targetPt: targetBounds.middle, offset: -movingBounds.height / 2 }
-        );
-      }
-
-      for (const check of hChecks) {
-        if (Math.abs(check.movingPt - check.targetPt) < snapThreshold && snapY === undefined) {
-          snapY = check.targetPt + check.offset;
-          guides.push({
-            type: 'horizontal',
-            position: check.targetPt,
-            start: Math.min(movingBounds.left, targetBounds.left) - 50,
-            end: Math.max(movingBounds.right, targetBounds.right) + 50
-          });
-          break; // Prevent multiple Y snaps to the same object
-        }
+      if (correction && correction.y !== 0 && snapY === undefined) {
+        snapY = movingBounds.top + correction.y;
+        const pairs = [
+          [targetBounds.top, movingBounds.top + correction.y],
+          [targetBounds.bottom, movingBounds.top + movingBounds.height + correction.y],
+          [targetBounds.middle, movingBounds.middle + correction.y],
+        ];
+        const position = pairs.sort((a, b) => Math.abs(a[0] - a[1]) - Math.abs(b[0] - b[1]))[0][0];
+        guides.push({ type: 'horizontal', position, start: Math.min(movingBounds.left, targetBounds.left) - 50, end: Math.max(movingBounds.right, targetBounds.right) + 50 });
       }
     });
 
     return { x: snapX, y: snapY, guides };
-  }, [canvas, snapThreshold, snapEdges, snapCenter]);
+  }, [canvas, snapThreshold, snapEdges, snapCenter, displayScale]);
 
   useEffect(() => {
     if (!canvas) return;
@@ -216,12 +184,12 @@ export function AlignmentGuides({
       const { x, y, guides } = findSnapPoints(obj);
 
       let snapped = false;
-      if (x !== undefined) {
-        obj.set('left', x);
-        snapped = true;
-      }
-      if (y !== undefined) {
-        obj.set('top', y);
+      if (x !== undefined || y !== undefined) {
+        const bounds = getObjBounds(obj);
+        const worldDelta = { x: (x ?? bounds.left) - bounds.left, y: (y ?? bounds.top) - bounds.top };
+        const parentMatrix = obj.group?.calcTransformMatrix();
+        const localDelta = sceneDeltaToParent(worldDelta, parentMatrix as [number, number, number, number, number, number] | undefined);
+        obj.set({ left: (obj.left || 0) + localDelta.x, top: (obj.top || 0) + localDelta.y });
         snapped = true;
       }
 

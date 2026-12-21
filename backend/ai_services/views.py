@@ -22,8 +22,16 @@ from .enhanced_generation_engine import (
     DesignCategory,
     PlacementStrategy
 )
-from subscriptions.quota_service import check_ai_quota, QuotaService
+from subscriptions.quota_service import check_ai_quota
+from .prompt_trust import (
+    PromptTrustError,
+    ResponseTrustError,
+    screen_user_prompt,
+    trust_error_response,
+    validate_ai_design_payload,
+)
 import logging
+import uuid
 
 logger = logging.getLogger('ai_services')
 
@@ -74,7 +82,16 @@ def generate_layout(request):
     serializer = LayoutGenerationSerializer(data=request.data)
     if not serializer.is_valid():
         error_response = get_ai_error_response('invalid_prompt', str(serializer.errors))
+        error_response['trace_id'] = str(uuid.uuid4())
+        error_response['code'] = error_response.get('code') or 'invalid_prompt'
         return Response(error_response, status=status.HTTP_400_BAD_REQUEST)
+
+    screened = screen_user_prompt(serializer.validated_data.get('prompt'))
+    if not screened.allowed:
+        body, code = trust_error_response(
+            PromptTrustError(screened.message, screened.code)
+        )
+        return Response(body, status=code)
     
     try:
         # Map design_type to category
@@ -99,10 +116,10 @@ def generate_layout(request):
         placement_str = request.data.get('placement_strategy', 'grid')
         placement = placement_map.get(placement_str, PlacementStrategy.GRID)
         
-        # Enhance prompt with industry context
+        # Enhance prompt with industry context (use sanitized prompt)
         industry = request.data.get('industry', '')
         enhanced_prompt = get_enhanced_prompt(
-            prompt=serializer.validated_data['prompt'],
+            prompt=screened.sanitized,
             design_type=design_type,
             industry=industry,
             style=request.data.get('style', 'modern'),
@@ -136,6 +153,7 @@ def generate_layout(request):
 
         metadata = result.get('metadata') or {}
         if metadata.get('status') == 'fallback':
+            trace_id = str(uuid.uuid4())
             AIGenerationRequest.objects.create(
                 user=request.user,
                 request_type='layout',
@@ -148,20 +166,47 @@ def generate_layout(request):
                 },
                 status='failed',
                 result=result,
+                trace_id=trace_id,
                 model_used='enhanced_generation_engine_v1',
                 tokens_used=0,
             )
             return Response(
                 {
                     'error': 'AI generation unavailable',
+                    'code': metadata.get('code') or 'ai_generation_unavailable',
                     'message': metadata.get(
                         'message',
                         'All AI providers failed. Check API keys and try again.',
                     ),
                     'metadata': metadata,
+                    'components': [],
+                    'trace_id': trace_id,
+                    'retryable': True,
+                    'message': 'AI generation could not finish. Retry, or continue editing manually. If it keeps failing, share this trace ID with support.',
+                    'limits': 'No generated content was applied. Edit, save, and export remain available.',
                 },
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
+
+        try:
+            result = validate_ai_design_payload(result)
+        except ResponseTrustError as exc:
+            body, http_status = trust_error_response(exc)
+            AIGenerationRequest.objects.create(
+                user=request.user,
+                request_type='layout',
+                prompt=config.prompt,
+                status='failed',
+                error_message=exc.message,
+                model_used='enhanced_generation_engine_v1',
+            )
+            return Response(body, status=http_status)
+
+        if screened.warnings:
+            meta = dict(result.get('metadata') or {})
+            meta['trust_warnings'] = screened.warnings
+            result['metadata'] = meta
+        result['trace_id'] = str(uuid.uuid4())
         
         # Track request
         AIGenerationRequest.objects.create(
@@ -180,17 +225,16 @@ def generate_layout(request):
             tokens_used=metadata.get('tokens_used') or 0,
         )
         
-        # Record quota usage (1 generation unit; token counts unknown across providers)
-        try:
-            quota_service = QuotaService(request.user)
-            quota_service.record_usage('layout_generation', input_tokens=0, output_tokens=0)
-        except Exception:
-            pass  # Don't fail the request if quota recording fails
-        
+        # Credit settle handled by @check_ai_quota (reserve → settle on 2xx)
         return Response(result)
+
+    except (PromptTrustError, ResponseTrustError) as e:
+        body, http_status = trust_error_response(e)
+        return Response(body, status=http_status)
     
     except Exception as e:
-        logger.exception("Error in generate_layout")
+        trace_id = str(uuid.uuid4())
+        logger.exception("Error in generate_layout trace_id=%s", trace_id)
         
         # Determine error type for user-friendly messaging
         error_str = str(e).lower()
@@ -200,10 +244,11 @@ def generate_layout(request):
             error_type = 'quota_exceeded'
         elif 'content' in error_str and 'policy' in error_str:
             error_type = 'content_blocked'
-        elif 'timeout' in error_str or 'connect' in error_str:
+        elif isinstance(e, (TimeoutError, ConnectionError)) or 'timeout' in error_str or 'connect' in error_str:
             error_type = 'service_unavailable'
         else:
             error_type = 'generation_failed'
+        safe_message = 'AI generation could not finish. Retry, or continue editing manually. If it keeps failing, share this trace ID with support.'
         
         # Track failed request
         AIGenerationRequest.objects.create(
@@ -211,12 +256,23 @@ def generate_layout(request):
             request_type='layout',
             prompt=serializer.validated_data.get('prompt', ''),
             status='failed',
-            error_message=str(e),
+            error_message=safe_message,
+            trace_id=trace_id,
             model_used='enhanced_generation_engine_v1'
         )
         
-        error_response = get_ai_error_response(error_type, str(e) if logger.isEnabledFor(logging.DEBUG) else '')
-        return Response(error_response, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+        error_response = get_ai_error_response(error_type, '')
+        error_response['trace_id'] = trace_id
+        error_response['components'] = []
+        error_response['retryable'] = True
+        error_response['message'] = safe_message
+        error_response['limits'] = 'Your editable source is unchanged. No generated content was applied; edit, save, and export remain available.'
+        http_status = (
+            status.HTTP_503_SERVICE_UNAVAILABLE
+            if error_type == 'service_unavailable'
+            else status.HTTP_500_INTERNAL_SERVER_ERROR
+        )
+        return Response(error_response, status=http_status)
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 @check_ai_quota('logo_generation')
@@ -234,14 +290,36 @@ def generate_logo(request):
     """
     serializer = LogoGenerationSerializer(data=request.data)
     if not serializer.is_valid():
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {
+                'error': 'Invalid logo request',
+                'code': 'invalid_prompt',
+                'details': serializer.errors,
+                'trace_id': str(uuid.uuid4()),
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # Treat company + industry as the user-controlled prompt surface
+    logo_prompt = (
+        f"{serializer.validated_data['company_name']} "
+        f"{serializer.validated_data.get('industry', '')} "
+        f"{serializer.validated_data.get('vision', '')}"
+    )
+    screened = screen_user_prompt(logo_prompt, max_len=500)
+    if not screened.allowed:
+        body, code = trust_error_response(
+            PromptTrustError(screened.message, screened.code)
+        )
+        return Response(body, status=code)
     
     try:
         ai_service = AIDesignService()
         result = ai_service.generate_logo(
-            company_name=serializer.validated_data['company_name'],
+            company_name=serializer.validated_data['company_name'][:255],
             industry=serializer.validated_data.get('industry', ''),
             style=serializer.validated_data['style'],
+            vision=serializer.validated_data.get('vision', ''),
             colors=serializer.validated_data.get('colors', []),
             user=request.user,
             canvas_width=request.data.get('canvas_width', 1024),
@@ -253,22 +331,43 @@ def generate_logo(request):
             return Response(
                 {
                     'error': 'AI generation unavailable',
+                    'code': metadata.get('code') or 'ai_generation_unavailable',
                     'message': metadata.get(
                         'message',
                         'All AI providers failed. Check API keys and try again.',
                     ),
                     'metadata': metadata,
+                    'components': [],
+                    'trace_id': str(uuid.uuid4()),
+                    'retryable': True,
                 },
                 status=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
 
+        try:
+            result = validate_ai_design_payload(result)
+        except ResponseTrustError as exc:
+            body, http_status = trust_error_response(exc)
+            return Response(body, status=http_status)
+
+        result['trace_id'] = str(uuid.uuid4())
         return Response(result)
+
+    except (PromptTrustError, ResponseTrustError) as e:
+        body, http_status = trust_error_response(e)
+        return Response(body, status=http_status)
     
-    except Exception:
+    except Exception as e:
         logger.exception("Error generating logo")
+        body, http_status = trust_error_response(e)
+        if 'timeout' in str(e).lower():
+            http_status = status.HTTP_503_SERVICE_UNAVAILABLE
         return Response(
-            {'error': 'Failed to generate logo. Please try again.'},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            {
+                **body,
+                'error': body.get('error') or 'Failed to generate logo. Please try again.',
+            },
+            status=http_status if http_status != 500 else status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
 
 
@@ -350,23 +449,34 @@ def refine_design(request):
     """
     serializer = DesignRefinementSerializer(data=request.data)
     if not serializer.is_valid():
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {'error': 'Invalid refinement request', 'details': serializer.errors,
+             'code': 'invalid_refinement_request', 'trace_id': str(uuid.uuid4()),
+             'retryable': False},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
     
     try:
         ai_service = AIDesignService()
         result = ai_service.refine_design(
             current_design=serializer.validated_data['current_design'],
             refinement_instruction=serializer.validated_data['refinement_instruction'],
-            user=request.user
+            user=request.user,
+            target_ids=serializer.validated_data.get('target_ids'),
         )
         
         return Response(result)
     
+    except ResponseTrustError as exc:
+        body, http_status = trust_error_response(exc)
+        return Response(body, status=http_status)
     except Exception:
         logger.exception("Error refining design")
         return Response(
-            {'error': 'Failed to refine design. Please try again.'},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            {'error': 'Failed to refine design. Please try again.',
+             'code': 'refinement_failed', 'trace_id': str(uuid.uuid4()),
+             'retryable': True, 'limits': 'Your original editable design was not modified.'},
+            status=status.HTTP_503_SERVICE_UNAVAILABLE
         )
 
 

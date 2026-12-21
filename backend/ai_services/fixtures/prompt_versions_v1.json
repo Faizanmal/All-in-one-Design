@@ -1,0 +1,11 @@
+{
+  "version": "design-generation-prompts-v1",
+  "description": "Prompt-family identifiers used by the offline design-generation evaluation corpus.",
+  "update_policy": "Any evaluated provider system prompt hash change requires a version bump and scorecard review.",
+  "prompts": {
+    "logo": "logo-semantic-brief-v1",
+    "social": "marketing-semantic-brief-v1",
+    "marketing": "marketing-semantic-brief-v1",
+    "ui": "ui-semantic-spec-v1"
+  }
+}

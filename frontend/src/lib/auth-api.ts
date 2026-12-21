@@ -1,4 +1,5 @@
 import axios from 'axios';
+import type { ProductAnalyticsEvent } from './analytics-contract';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api';
 
@@ -111,11 +112,8 @@ export const analyticsService = {
     return response.data;
   },
 
-  async trackActivity(activityType: string, metadata: Record<string, unknown>) {
-    const response = await authApi.post('/v1/analytics/track/', {
-      activity_type: activityType,
-      metadata,
-    });
+  async trackActivity(event: ProductAnalyticsEvent) {
+    const response = await authApi.post('/v1/analytics/track/', event);
     return response.data;
   },
 };
@@ -123,7 +121,7 @@ export const analyticsService = {
 // Subscription API
 export const subscriptionService = {
   async getCurrentSubscription() {
-    const response = await authApi.get('/v1/subscriptions/current/');
+    const response = await authApi.get('/v1/subscriptions/subscriptions/current/');
     return response.data;
   },
 
@@ -132,20 +130,21 @@ export const subscriptionService = {
     return response.data;
   },
 
-  async upgradePlan(tierId: string) {
-    const response = await authApi.post('/v1/subscriptions/upgrade/', {
-      tier_id: tierId,
-    });
+  async upgradePlan(tierSlug: string, idempotencyKey?: string) {
+    const key = idempotencyKey || globalThis.crypto?.randomUUID?.() || `upgrade-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const response = await authApi.patch('/v1/subscriptions/subscriptions/update_subscription/', {
+      tier: tierSlug,
+    }, { headers: { 'Idempotency-Key': key } });
     return response.data;
   },
 
   async getUsageStats() {
-    const response = await authApi.get('/v1/subscriptions/usage/');
+    const response = await authApi.get('/v1/subscriptions/subscriptions/usage/');
     return response.data;
   },
 
   async getInvoices() {
-    const response = await authApi.get('/v1/subscriptions/invoices/');
+    const response = await authApi.get('/v1/subscriptions/billing-history/');
     return response.data;
   },
 };

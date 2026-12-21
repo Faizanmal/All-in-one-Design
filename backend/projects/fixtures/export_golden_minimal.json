@@ -1,0 +1,18 @@
+{
+  "canvasWidth": 64,
+  "canvasHeight": 48,
+  "components": [
+    {
+      "type": "rectangle",
+      "position": { "x": 4, "y": 5 },
+      "size": { "width": 20, "height": 12 },
+      "style": { "backgroundColor": "#ff0000" }
+    },
+    {
+      "type": "text",
+      "position": { "x": 5, "y": 35 },
+      "text": "Golden label",
+      "style": { "fontSize": "12px", "color": "#000000" }
+    }
+  ]
+}

@@ -19,6 +19,8 @@ import { Badge } from '@/components/ui/badge';
 import { Sparkles, Loader2, Palette, Layout, Wand2, Grid3x3, Layers, AlignCenter, GitBranch } from 'lucide-react';
 import { aiAPI } from '@/lib/design-api';
 import { useToast } from '@/hooks/use-toast';
+import type { CompiledBrandPolicy } from '@/lib/brand-policy';
+import { findPromptPolicyConflicts } from '@/lib/brand-policy';
 
 interface AdvancedAIGenerateDialogProps {
   onGenerate: (result: Record<string, unknown>) => void;
@@ -27,6 +29,7 @@ interface AdvancedAIGenerateDialogProps {
   canvasHeight?: number;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
+  brandPolicy?: CompiledBrandPolicy | null;
 }
 
 export const AdvancedAIGenerateDialog: React.FC<AdvancedAIGenerateDialogProps> = ({
@@ -36,6 +39,7 @@ export const AdvancedAIGenerateDialog: React.FC<AdvancedAIGenerateDialogProps> =
   canvasHeight = 1080,
   open: controlledOpen,
   onOpenChange,
+  brandPolicy = null,
 }) => {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
@@ -53,6 +57,7 @@ export const AdvancedAIGenerateDialog: React.FC<AdvancedAIGenerateDialogProps> =
   const [colorInput, setColorInput] = useState('#3B82F6');
   const [loading, setLoading] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [policyConflict, setPolicyConflict] = useState('');
   const { toast } = useToast();
 
   const handleGenerate = async () => {
@@ -64,6 +69,13 @@ export const AdvancedAIGenerateDialog: React.FC<AdvancedAIGenerateDialogProps> =
       });
       return;
     }
+
+    const promptConflicts = brandPolicy ? findPromptPolicyConflicts(prompt, brandPolicy) : [];
+    if (promptConflicts.length > 0) {
+      setPolicyConflict(promptConflicts.join(' '));
+      return;
+    }
+    setPolicyConflict('');
 
     setLoading(true);
 
@@ -102,7 +114,13 @@ export const AdvancedAIGenerateDialog: React.FC<AdvancedAIGenerateDialogProps> =
       console.error('Generation error:', error);
       const axiosError = error as {
         response?: {
-          data?: { error?: string; message?: string; code?: string; details?: string };
+          data?: {
+            error?: string;
+            message?: string;
+            code?: string;
+            details?: string;
+            trace_id?: string;
+          };
           status?: number;
         };
       };
@@ -113,9 +131,10 @@ export const AdvancedAIGenerateDialog: React.FC<AdvancedAIGenerateDialogProps> =
         data?.error ||
         (error instanceof Error ? error.message : 'Failed to generate design. Please try again.');
       const codeHint = data?.code ? ` (${data.code})` : '';
+      const traceHint = data?.trace_id ? ` Trace: ${data.trace_id}` : '';
       toast({
-        title: 'Error',
-        description: `${message}${codeHint}`,
+        title: axiosError.response?.status === 503 ? 'AI unavailable' : 'Error',
+        description: `${message}${codeHint}${traceHint}`,
         variant: 'destructive',
       });
     } finally {
@@ -288,6 +307,8 @@ export const AdvancedAIGenerateDialog: React.FC<AdvancedAIGenerateDialogProps> =
                   ? 'Keep it short — product name + purpose is enough. Layout is generated automatically.'
                   : 'Describe the goal, audience, and mood. Exact sizes are optional.'}
               </p>
+              {brandPolicy?.errors.map(message => <p key={message} role="alert" className="rounded border border-destructive p-2 text-sm">Brand policy is incomplete: {message} AI output will be checked against saved rules.</p>)}
+              {policyConflict && <p role="alert" className="rounded border border-destructive p-2 text-sm">{policyConflict} Change the prompt or update the brand rules before generating.</p>}
             </div>
 
             {/* Style Selection */}

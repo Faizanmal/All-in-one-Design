@@ -1,6 +1,18 @@
 from django.db import models
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
+from django.utils import timezone
+from datetime import timedelta
+import secrets
+import uuid
+
+
+def default_team_invitation_expiry():
+    return timezone.now() + timedelta(days=7)
+
+
+def default_team_invitation_token():
+    return secrets.token_urlsafe(32)
 
 
 class Team(models.Model):
@@ -47,6 +59,95 @@ class Team(models.Model):
     def project_count(self):
         """Get total project count"""
         return self.projects.count()
+
+
+class Workspace(models.Model):
+    """Tenant boundary for projects and collaboration; Team remains as a legacy API."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=255)
+    slug = models.SlugField(max_length=255, unique=True)
+    owner = models.ForeignKey(User, on_delete=models.CASCADE, related_name='owned_workspaces')
+    personal = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+    max_members = models.PositiveIntegerField(default=10)
+    legacy_team = models.OneToOneField(
+        Team, null=True, blank=True, on_delete=models.SET_NULL, related_name='workspace',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['created_at']
+        indexes = [models.Index(fields=['owner', 'personal'], name='teams_work_owner_i_0615f2_idx')]
+
+    @property
+    def member_count(self):
+        return self.memberships.filter(is_active=True).count()
+
+    def __str__(self):
+        return self.name
+
+
+class WorkspaceMembership(models.Model):
+    ROLE_CHOICES = (
+        ('owner', 'Owner'),
+        ('admin', 'Admin'),
+        ('editor', 'Editor'),
+        ('commenter', 'Commenter'),
+        ('viewer', 'Viewer'),
+    )
+
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name='memberships')
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='workspace_memberships')
+    role = models.CharField(max_length=20, choices=ROLE_CHOICES, default='editor')
+    is_active = models.BooleanField(default=True)
+    joined_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['workspace', 'user'], name='uniq_workspace_user')]
+        indexes = [models.Index(fields=['workspace', 'is_active', 'role'], name='teams_ws_mem_act_role_idx')]
+
+    def __str__(self):
+        return f'{self.user.username} @ {self.workspace.name} ({self.role})'
+
+
+class WorkspaceInvitation(models.Model):
+    STATUS_CHOICES = (
+        ('pending', 'Pending'),
+        ('accepted', 'Accepted'),
+        ('revoked', 'Revoked'),
+        ('expired', 'Expired'),
+    )
+    workspace = models.ForeignKey(Workspace, on_delete=models.CASCADE, related_name='invitations')
+    email = models.EmailField()
+    role = models.CharField(max_length=20, choices=WorkspaceMembership.ROLE_CHOICES)
+    token_hash = models.CharField(max_length=64, unique=True)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    invited_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='workspace_invitations_sent')
+    accepted_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='workspace_invitations_accepted')
+    expires_at = models.DateTimeField()
+    accepted_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['workspace', 'status', 'expires_at'], name='teams_ws_inv_expiry_idx')]
+
+
+class WorkspaceAuditEvent(models.Model):
+    workspace = models.ForeignKey(Workspace, on_delete=models.SET_NULL, null=True, related_name='audit_events')
+    workspace_id_snapshot = models.UUIDField(db_index=True)
+    actor = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='workspace_audit_events')
+    target_user = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='workspace_membership_audit_events')
+    event_type = models.CharField(max_length=40)
+    details = models.JSONField(default=dict)
+    trace_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['workspace_id_snapshot', '-created_at'], name='teams_ws_audit_time_idx')]
 
 
 class TeamMembership(models.Model):
@@ -133,12 +234,12 @@ class TeamInvitation(models.Model):
     
     # Invitation details
     message = models.TextField(blank=True)
-    token = models.CharField(max_length=100, unique=True)
+    token = models.CharField(max_length=100, unique=True, default=default_team_invitation_token)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
     
     # Timestamps
     created_at = models.DateTimeField(auto_now_add=True)
-    expires_at = models.DateTimeField()
+    expires_at = models.DateTimeField(default=default_team_invitation_expiry)
     responded_at = models.DateTimeField(null=True, blank=True)
     
     class Meta:

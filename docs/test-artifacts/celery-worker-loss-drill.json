@@ -1,0 +1,27 @@
+{
+  "scenario": "batch_export_worker_child_sigkill",
+  "environment": "isolated_docker_compose_project",
+  "data": "synthetic_only",
+  "worker": {
+    "failure": "SIGKILL during active export rendering",
+    "supervisor_survived": true,
+    "celery_logged_worker_lost": true,
+    "same_task_id_redelivered": true,
+    "task_id": "dd1eed24-9918-4571-8827-a0ae44e568af"
+  },
+  "job": {
+    "id": 4,
+    "trace_id": "129e5fbe-b62e-47b2-b1a8-3afccd0027f8",
+    "final_status": "completed",
+    "projects": 800,
+    "completed_projects": 800,
+    "file_size_bytes": 8468606,
+    "storage_visible_from_api_container": true
+  },
+  "artifact": {
+    "path": "exports/2026/11/30/batch_export_4.zip",
+    "zip_entries": 800,
+    "unique_entry_names": 800,
+    "corrupt_entry": null
+  }
+}

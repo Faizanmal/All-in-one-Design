@@ -66,6 +66,7 @@ db.sqlite3-journal
 
 # Next.js
 .next/
+frontend/artifacts/performance/*.json
 out/
 .vercel
 
@@ -93,6 +94,7 @@ ssl/certbot/
 nginx/prod-active/*
 !nginx/prod-active/.gitkeep
 
-# Local backups from scripts/backup.py
+# Local backups from scripts/backup.py and project JSON recovery
 backups/*
 !backups/.gitkeep
+backend/backups/

@@ -1,5 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
 import apiClient from '@/lib/design-api';
+import type { ProductAnalyticsEvent } from '@/lib/analytics-contract';
 
 export interface UserActivity {
   id: string;
@@ -19,6 +20,11 @@ export interface AIUsageMetrics {
 }
 
 export interface DashboardStats {
+  privacy: {
+    product_analytics_opt_out: boolean;
+    product_analytics_source: string;
+    billing_usage_retained: boolean;
+  };
   projects: { total: number; this_week: number; this_month: number };
   ai_usage: {
     today: { requests: number; tokens: number | null; cost: number | string | null };
@@ -75,10 +81,8 @@ export function useGeneralAnalytics() {
     }
   }, []);
 
-  const trackActivity = useCallback(async (activityType: string, metadata = {}, durationMs?: number) => {
-    await apiClient.post('/v1/analytics/track/', {
-      activity_type: activityType, metadata, duration_ms: durationMs,
-    });
+  const trackActivity = useCallback(async (event: ProductAnalyticsEvent) => {
+    await apiClient.post('/v1/analytics/track/', event);
   }, []);
 
   useEffect(() => {

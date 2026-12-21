@@ -2,6 +2,8 @@
 API Views for Subscription Management
 """
 import stripe
+import re
+from urllib.parse import urlsplit
 from rest_framework import viewsets, status
 from rest_framework.decorators import api_view, permission_classes, action
 from rest_framework.response import Response
@@ -33,8 +35,24 @@ def create_checkout_session(request):
     """
     tier_slug = request.data.get('tier')
     billing_period = request.data.get('billing_period', 'monthly')
-    success_url = request.data.get('success_url', f"{settings.FRONTEND_URL}/subscription/success")
-    cancel_url = request.data.get('cancel_url', f"{settings.FRONTEND_URL}/subscription/cancel")
+    idempotency_key = request.headers.get('Idempotency-Key') or request.data.get('idempotency_key', '')
+    if billing_period not in ('monthly', 'yearly'):
+        return Response({'code': 'invalid_billing_period', 'error': 'Choose monthly or yearly billing.'}, status=status.HTTP_400_BAD_REQUEST)
+    if not isinstance(idempotency_key, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{8,255}', idempotency_key):
+        return Response({'code': 'idempotency_key_required', 'error': 'A valid Idempotency-Key is required.'}, status=status.HTTP_400_BAD_REQUEST)
+    frontend = urlsplit(settings.FRONTEND_URL)
+    success_url = f"{settings.FRONTEND_URL.rstrip('/')}/subscription/success"
+    cancel_url = f"{settings.FRONTEND_URL.rstrip('/')}/subscription/cancel"
+    for supplied_name in ('success_url', 'cancel_url'):
+        supplied = request.data.get(supplied_name)
+        if supplied:
+            parsed = urlsplit(supplied)
+            if (parsed.scheme, parsed.netloc) != (frontend.scheme, frontend.netloc):
+                return Response({'code': 'invalid_return_url', 'error': 'Return URLs must stay on the configured application origin.'}, status=status.HTTP_400_BAD_REQUEST)
+            if supplied_name == 'success_url':
+                success_url = supplied
+            else:
+                cancel_url = supplied
     
     if not stripe.api_key:
         return Response(
@@ -43,7 +61,7 @@ def create_checkout_session(request):
         )
     
     try:
-        tier = SubscriptionTier.objects.get(slug=tier_slug)
+        tier = SubscriptionTier.objects.get(slug=tier_slug, is_active=True)
     except SubscriptionTier.DoesNotExist:
         return Response(
             {'error': 'Invalid subscription tier'},
@@ -58,6 +76,13 @@ def create_checkout_session(request):
             {'error': 'Subscription tier not configured for payments'},
             status=status.HTTP_400_BAD_REQUEST
         )
+
+    existing_subscription = Subscription.objects.filter(user=request.user).first()
+    if existing_subscription and existing_subscription.is_active() and existing_subscription.stripe_subscription_id:
+        return Response(
+            {'code': 'subscription_exists', 'error': 'Use the billing portal or plan update action for an active subscription.'},
+            status=status.HTTP_409_CONFLICT,
+        )
     
     # Get or create Stripe customer
     user = request.user
@@ -71,7 +96,8 @@ def create_checkout_session(request):
         customer_id = StripeService.create_customer(
             email=user.email,
             name=f"{user.first_name} {user.last_name}".strip() or user.username,
-            metadata={'user_id': str(user.id)}
+            metadata={'user_id': str(user.id)},
+            idempotency_key=f'customer-user-{user.id}',
         )
     
     if not customer_id:
@@ -90,7 +116,8 @@ def create_checkout_session(request):
             'user_id': str(user.id),
             'tier_slug': tier_slug,
             'billing_period': billing_period,
-        }
+        },
+        idempotency_key=idempotency_key,
     )
     
     if not result:
@@ -193,7 +220,7 @@ class SubscriptionTierViewSet(viewsets.ReadOnlyModelViewSet):
         return SubscriptionTierSerializer
 
 
-class SubscriptionViewSet(viewsets.ModelViewSet):
+class SubscriptionViewSet(viewsets.ReadOnlyModelViewSet):
     """ViewSet for managing subscriptions"""
     permission_classes = [IsAuthenticated]
     
@@ -202,11 +229,19 @@ class SubscriptionViewSet(viewsets.ModelViewSet):
         
         class SubscriptionSerializer(serializers.ModelSerializer):
             tier_name = serializers.CharField(source='tier.name', read_only=True)
+            tier_slug = serializers.CharField(source='tier.slug', read_only=True)
+            current_period_start = serializers.DateTimeField(source='start_date', read_only=True)
+            current_period_end = serializers.DateTimeField(source='next_billing_date', read_only=True, allow_null=True)
+            cancel_at_period_end = serializers.SerializerMethodField()
+
+            def get_cancel_at_period_end(self, obj):
+                return not obj.auto_renew and bool(obj.end_date and obj.end_date > timezone.now())
             
             class Meta:
                 model = Subscription
                 fields = [
                     'id', 'tier', 'tier_name', 'status', 'billing_period',
+                    'tier_slug', 'current_period_start', 'current_period_end', 'cancel_at_period_end',
                     'start_date', 'end_date', 'trial_end_date', 
                     'next_billing_date', 'cancelled_at',
                     'stripe_customer_id', 'stripe_subscription_id',
@@ -282,13 +317,13 @@ class SubscriptionViewSet(viewsets.ModelViewSet):
     
     @action(detail=False, methods=['post'])
     def subscribe(self, request):
-        """Create a new subscription"""
+        """Create a free entitlement only; paid entitlements come from verified Stripe webhooks."""
         tier_slug = request.data.get('tier')
         billing_period = request.data.get('billing_period', 'monthly')
         coupon_code = request.data.get('coupon_code')
         
         try:
-            tier = SubscriptionTier.objects.get(slug=tier_slug)
+            tier = SubscriptionTier.objects.get(slug=tier_slug, is_active=True)
         except SubscriptionTier.DoesNotExist:
             return Response(
                 {'error': 'Invalid subscription tier'},
@@ -299,7 +334,13 @@ class SubscriptionViewSet(viewsets.ModelViewSet):
         if Subscription.objects.filter(user=request.user).exists():
             return Response(
                 {'error': 'User already has a subscription'},
-                status=status.HTTP_400_BAD_REQUEST
+                status=status.HTTP_409_CONFLICT
+            )
+
+        if tier.price_monthly > 0 or tier.price_yearly > 0:
+            return Response(
+                {'code': 'checkout_required', 'error': 'Paid plans must be activated through Stripe Checkout.'},
+                status=status.HTTP_409_CONFLICT,
             )
         
         # Calculate billing dates
@@ -337,39 +378,55 @@ class SubscriptionViewSet(viewsets.ModelViewSet):
     
     @action(detail=False, methods=['patch'])
     def update_subscription(self, request):
-        """Update existing subscription"""
+        """Request a Stripe plan change; verified subscription.updated events change entitlements."""
         try:
             subscription = Subscription.objects.get(user=request.user)
             tier_slug = request.data.get('tier')
-            
-            if tier_slug:
-                tier = SubscriptionTier.objects.get(slug=tier_slug)
-                subscription.tier = tier
-                subscription.save()
-            
+            billing_period = request.data.get('billing_period', subscription.billing_period)
+            if not tier_slug or billing_period not in ('monthly', 'yearly'):
+                return Response({'code': 'invalid_plan', 'error': 'A plan and valid billing period are required.'}, status=status.HTTP_400_BAD_REQUEST)
+            tier = SubscriptionTier.objects.get(slug=tier_slug, is_active=True)
+            price_id = tier.stripe_price_id_yearly if billing_period == 'yearly' else tier.stripe_price_id_monthly
+            if not subscription.stripe_subscription_id or not price_id:
+                return Response({'code': 'checkout_required', 'error': 'This subscription cannot be changed in place; use Stripe Checkout or configure the Stripe price.'}, status=status.HTTP_409_CONFLICT)
+            if subscription.status not in ('active', 'trial'):
+                return Response({'code': 'subscription_inactive', 'error': 'Only an active subscription can change plans.'}, status=status.HTTP_409_CONFLICT)
+            if tier.pk == subscription.tier_id and billing_period == subscription.billing_period:
+                return Response(self.get_serializer(subscription).data)
+            idempotency_key = request.headers.get('Idempotency-Key', '')
+            if not isinstance(idempotency_key, str) or not re.fullmatch(r'[A-Za-z0-9_.:-]{8,255}', idempotency_key):
+                return Response({'code': 'idempotency_key_required', 'error': 'A valid Idempotency-Key is required.'}, status=status.HTTP_400_BAD_REQUEST)
+            if not StripeService.change_subscription_price(subscription.stripe_subscription_id, price_id, idempotency_key=idempotency_key):
+                return Response({'code': 'stripe_update_failed', 'error': 'Stripe could not update this subscription. Retry or use the billing portal.'}, status=status.HTTP_502_BAD_GATEWAY)
             serializer = self.get_serializer(subscription)
-            return Response(serializer.data)
+            return Response({'subscription': serializer.data, 'status': 'pending_provider_confirmation'}, status=status.HTTP_202_ACCEPTED)
         except Subscription.DoesNotExist:
             return Response(
                 {'error': 'No active subscription'},
                 status=status.HTTP_404_NOT_FOUND
             )
+        except SubscriptionTier.DoesNotExist:
+            return Response({'code': 'invalid_tier', 'error': 'Choose an available subscription tier.'}, status=status.HTTP_400_BAD_REQUEST)
     
     @action(detail=False, methods=['post'])
     def cancel(self, request):
-        """Cancel subscription"""
+        """Cancel at period end by default; reflect the provider state only after success."""
         immediate = request.data.get('immediate', False)
+        if not isinstance(immediate, bool):
+            return Response({'code': 'invalid_cancel_option', 'error': 'immediate must be true or false.'}, status=status.HTTP_400_BAD_REQUEST)
         
         try:
             subscription = Subscription.objects.get(user=request.user)
+            if subscription.stripe_subscription_id:
+                if not StripeService.cancel_subscription(subscription.stripe_subscription_id, cancel_at_period_end=not immediate):
+                    return Response({'code': 'stripe_cancel_failed', 'error': 'Stripe could not update cancellation. Your current plan remains active.'}, status=status.HTTP_502_BAD_GATEWAY)
             subscription.cancelled_at = timezone.now()
-            
+            subscription.auto_renew = False
             if immediate:
                 subscription.status = 'cancelled'
                 subscription.end_date = timezone.now()
             else:
-                subscription.auto_renew = False
-                # Will be cancelled at end of billing period
+                subscription.end_date = subscription.next_billing_date
             
             subscription.save()
             
@@ -386,8 +443,15 @@ class SubscriptionViewSet(viewsets.ModelViewSet):
         """Resume a cancelled subscription"""
         try:
             subscription = Subscription.objects.get(user=request.user)
+            if subscription.auto_renew:
+                return Response(self.get_serializer(subscription).data)
+            if subscription.end_date and subscription.end_date <= timezone.now():
+                return Response({'code': 'subscription_period_ended', 'error': 'This subscription period has ended. Start a new checkout to subscribe again.'}, status=status.HTTP_409_CONFLICT)
+            if subscription.stripe_subscription_id and not StripeService.resume_subscription(subscription.stripe_subscription_id):
+                return Response({'code': 'stripe_resume_failed', 'error': 'Stripe could not resume this subscription.'}, status=status.HTTP_502_BAD_GATEWAY)
             subscription.auto_renew = True
             subscription.cancelled_at = None
+            subscription.end_date = None
             subscription.save()
             
             serializer = self.get_serializer(subscription)

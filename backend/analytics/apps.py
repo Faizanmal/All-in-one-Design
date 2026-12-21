@@ -9,5 +9,6 @@ class AnalyticsConfig(AppConfig):
         """Import signals when app is ready"""
         try:
             import analytics.signals  # noqa
+            import analytics.privacy  # noqa
         except ImportError:
             pass

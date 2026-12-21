@@ -3,7 +3,8 @@ from rest_framework.routers import DefaultRouter
 from .views import (
     TemplateCategoryViewSet, MarketplaceTemplateViewSet,
     TemplateReviewViewSet, CreatorProfileViewSet,
-    TemplateCollectionViewSet, FavoriteTemplatesView, PurchasedTemplatesView
+    TemplateCollectionViewSet, FavoriteTemplatesView, PurchasedTemplatesView,
+    TemplateLicenseGrantListView
 )
 
 router = DefaultRouter()
@@ -17,4 +18,5 @@ urlpatterns = [
     path('', include(router.urls)),
     path('favorites/', FavoriteTemplatesView.as_view(), name='favorite-templates'),
     path('purchased/', PurchasedTemplatesView.as_view(), name='purchased-templates'),
+    path('licenses/', TemplateLicenseGrantListView.as_view(), name='template-license-grants'),
 ]

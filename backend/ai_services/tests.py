@@ -8,6 +8,8 @@ import os
 from .services import AIDesignService as AIService
 from .accessibility_service import AccessibilityAuditor as AccessibilityService
 from .models import AIGenerationRequest
+from projects.models import Project
+from .advanced_ai_models import AIDesignSuggestion
 
 
 class AIServiceTests(TestCase):
@@ -104,35 +106,32 @@ class AIServiceAPITests(APITestCase):
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
     
-    @patch('ai_services.services.AIService.generate_design_suggestions')
-    def test_generate_suggestions_endpoint(self, mock_generate):
-        """Test design suggestions API endpoint."""
-        mock_generate.return_value = {
-            'suggestions': ['Suggestion 1', 'Suggestion 2'],
-            'confidence': 0.9
-        }
-        
-        url = '/api/v1/ai/suggestions/'
+    def test_generate_suggestions_endpoint(self):
+        """Suggestion listing returns only the authenticated user's records."""
+        own_project = Project.objects.create(user=self.user, name='Mine', project_type='ui_ux')
+        other_user = User.objects.create_user(username='other', password='testpass123')
+        other_project = Project.objects.create(user=other_user, name='Theirs', project_type='ui_ux')
+        own = AIDesignSuggestion.objects.create(
+            project=own_project, suggestion_type='layout', title='Own suggestion', description='Try a grid'
+        )
+        AIDesignSuggestion.objects.create(
+            project=other_project, suggestion_type='layout', title='Private suggestion', description='Hidden'
+        )
+
+        response = self.client.get('/api/v1/ai/suggestions/')
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual([row['id'] for row in response.data['results']], [own.id])
+    
+    def test_accessibility_check_endpoint(self):
+        """Test accessibility check API endpoint."""
+        url = '/api/v1/ai/accessibility/check-contrast/'
         data = {
-            'prompt': 'Create a landing page',
-            'style': 'modern'
+            'foreground': '#000000',
+            'background': '#FFFFFF'
         }
         
         response = self.client.post(url, data, format='json')
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertIn('suggestions', response.data)
-        mock_generate.assert_called_once()
-    
-    def test_accessibility_check_endpoint(self):
-        """Test accessibility check API endpoint."""
-        url = '/api/v1/ai/accessibility-check/'
-        data = {
-            'project_id': 'test-project-123',
-            'elements': []
-        }
-        
-        response = self.client.post(url, data, format='json')
-        
-        # Should return 200 or 201 depending on implementation
-        self.assertIn(response.status_code, [status.HTTP_200_OK, status.HTTP_201_CREATED])
+        self.assertTrue(response.data['passes_wcag_aa'])

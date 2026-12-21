@@ -7,6 +7,12 @@ import {
   clearAuthTokens,
   setAccessToken,
 } from '@/lib/auth-token';
+import {
+  publishSessionEvent,
+  refreshSession,
+  revokeSession,
+  subscribeSessionEvents,
+} from '@/lib/session-sync';
 
 // Types
 export interface User {
@@ -151,39 +157,56 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return verifyTokenInternal(state.tokens.access);
   };
 
-  // Token Refresh
+  // Token Refresh — no silent success on network failure
   const refreshTokenInternal = async (refreshToken: string): Promise<boolean> => {
-    try {
-      const response = await fetch(`${API_URL}/token/refresh/`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ refresh: refreshToken }),
+    const result = await refreshSession({
+      apiBase: API_URL,
+      refreshToken,
+    });
+
+    if (!result.ok) {
+      const message =
+        result.reason === 'network' || result.reason === 'timeout'
+          ? `${result.message}${result.traceId ? ` (trace ${result.traceId})` : ''}`
+          : result.message;
+      publishSessionEvent({
+        type: 'refresh_failed',
+        reason: result.reason,
+        traceId: result.traceId,
       });
-
-      if (!response.ok) return false;
-
-      const data = await response.json();
-      const newTokens = {
-        access: data.access,
-        refresh: data.refresh || refreshToken,
-      };
-
-      localStorage.setItem(STORAGE_KEYS.ACCESS_TOKEN, newTokens.access);
-      localStorage.setItem('auth_token', newTokens.access);
-      if (data.refresh) {
-        localStorage.setItem(STORAGE_KEYS.REFRESH_TOKEN, newTokens.refresh);
-      }
-
-      setState(prev => ({
+      setState((prev) => ({
         ...prev,
-        tokens: newTokens,
+        isAuthenticated: false,
         isLoading: false,
+        error: message,
+        tokens: null,
+        user: null,
       }));
-
-      return true;
-    } catch {
+      clearAuthTokens();
+      localStorage.removeItem(STORAGE_KEYS.USER);
       return false;
     }
+
+    const newTokens = {
+      access: result.access,
+      refresh: result.refresh || refreshToken,
+    };
+
+    localStorage.setItem(STORAGE_KEYS.ACCESS_TOKEN, newTokens.access);
+    localStorage.setItem('auth_token', newTokens.access);
+    if (result.refresh) {
+      localStorage.setItem(STORAGE_KEYS.REFRESH_TOKEN, newTokens.refresh);
+    }
+
+    setState((prev) => ({
+      ...prev,
+      tokens: newTokens,
+      isAuthenticated: true,
+      isLoading: false,
+      error: null,
+    }));
+    publishSessionEvent({ type: 'tokens_updated' });
+    return true;
   };
 
   const refreshToken = async (): Promise<boolean> => {
@@ -210,7 +233,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
 
 
-  // Initialize auth state from storage
+  // Initialize auth state from storage (reload path)
   useEffect(() => {
     const initializeAuth = async () => {
       try {
@@ -219,29 +242,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const storedUser = localStorage.getItem(STORAGE_KEYS.USER);
 
         if (accessToken && refreshToken) {
-          // Verify token is still valid
           const isValid = await verifyTokenInternal(accessToken);
-          
+
           if (isValid) {
+            let user = null;
+            try {
+              user = storedUser ? JSON.parse(storedUser) : null;
+            } catch {
+              user = null;
+            }
             setState({
-              user: storedUser ? JSON.parse(storedUser) : null,
+              user,
               tokens: { access: accessToken, refresh: refreshToken },
               isAuthenticated: true,
               isLoading: false,
               error: null,
             });
-            
-            // Fetch fresh user data
             fetchCurrentUser(accessToken);
           } else {
-            // Try to refresh token
             const refreshed = await refreshTokenInternal(refreshToken);
             if (!refreshed) {
               clearAuthState();
+            } else {
+              const newAccess = localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN);
+              if (newAccess) fetchCurrentUser(newAccess);
             }
           }
         } else {
-          setState(prev => ({ ...prev, isLoading: false }));
+          setState((prev) => ({ ...prev, isLoading: false }));
         }
       } catch (error) {
         console.error('Auth initialization error:', error);
@@ -250,6 +278,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
 
     initializeAuth();
+  }, []);
+
+  // Tab sync: logout / refresh failure in another tab
+  useEffect(() => {
+    return subscribeSessionEvents((event) => {
+      if (event.type === 'logout' || event.type === 'refresh_failed') {
+        clearAuthTokens();
+        localStorage.removeItem(STORAGE_KEYS.USER);
+        setState({
+          user: null,
+          tokens: null,
+          isAuthenticated: false,
+          isLoading: false,
+          error:
+            event.type === 'refresh_failed'
+              ? `Session ended: ${event.reason}${event.traceId ? ` (${event.traceId})` : ''}`
+              : null,
+        });
+      }
+    });
   }, []);
 
   const setAuthState = (tokens: AuthTokens, user: User) => {
@@ -355,9 +403,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  // Logout
+  // Logout — revoke refresh server-side; always clear local session
   const logout = async () => {
+    const refresh = state.tokens?.refresh || localStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN);
+    const result = await revokeSession({ apiBase: API_URL, refreshToken: refresh });
+    publishSessionEvent({
+      type: 'logout',
+      reason: result.ok ? 'user' : 'local_after_network_error',
+      traceId: result.traceId,
+    });
     clearAuthState();
+    if (!result.ok) {
+      setState((prev) => ({
+        ...prev,
+        error: result.message,
+      }));
+    }
   };
 
   // Google OAuth

@@ -205,12 +205,12 @@ class AccessibilityAuditor:
             Dict with ratio and compliance
         """
         ratio = ColorUtils.get_contrast_ratio(foreground, background)
-        compliant = ratio >= self.CONTRAST_NORMAL_TEXT
+        compliant = ratio >= self.CONTRAST_NORMAL_TEXT_AA
         
         return {
             'ratio': ratio,
             'compliant': compliant,
-            'required_ratio': self.CONTRAST_NORMAL_TEXT,
+            'required_ratio': self.CONTRAST_NORMAL_TEXT_AA,
         }
 
     def audit_design(self, design_data: Dict[str, Any]) -> Dict[str, Any]:

@@ -143,7 +143,13 @@ class ResilientAIGateway:
             if lines and lines[-1].strip() == '```':
                 lines = lines[:-1]
             text = '\n'.join(lines).strip()
-        return json.loads(text)
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f'Malformed JSON from provider: {exc}') from exc
+        if not isinstance(parsed, dict):
+            raise ValueError('Provider JSON must be an object')
+        return parsed
 
     def _call_groq(self, system_prompt: str, user_prompt: str, temperature: float) -> Dict[str, Any]:
         if not self.groq_client:
@@ -282,7 +288,13 @@ class ResilientAIGateway:
             logger.info('AI Gateway: Cache hit. Returning cached response.')
             return json.loads(cached_result)
 
-        errors: List[str] = []
+        from .gateway_contracts import (
+            GatewayExhaustedError,
+            PROVIDER_CAPABILITIES,
+            STRUCTURED_DESIGN_JSON,
+            execute_provider_plan,
+        )
+
         configured = self.configured_providers()
         if not configured:
             raise Exception(
@@ -291,23 +303,22 @@ class ResilientAIGateway:
                 'OPENAI_API_KEY, and/or ANTHROPIC_API_KEY.'
             )
 
-        for name, model, call in self._providers():
-            if name not in configured:
-                continue
-            try:
-                logger.info(f'AI Gateway: Attempting provider ({name}: {model})')
-                parsed = call(system_prompt, user_prompt, temperature)
-                cache.set(cache_key, json.dumps(parsed), self.cache_ttl)
-                logger.info(f'AI Gateway: Success via {name}')
-                return parsed
-            except Exception as e:
-                msg = f'{name}: {e}'
-                errors.append(msg)
-                logger.warning(f'AI Gateway: Provider failed ({msg}). Trying next...')
-
-        detail = '; '.join(errors)
-        logger.error(f'AI Gateway: All providers failed. {detail}')
-        raise Exception(f'AI Generation exhausted all fallback providers. {detail}')
+        eligible = [
+            (name, STRUCTURED_DESIGN_JSON,
+             lambda call=call: call(system_prompt, user_prompt, temperature))
+            for name, _model, call in self._providers()
+            if name in configured
+            and name in PROVIDER_CAPABILITIES
+            and PROVIDER_CAPABILITIES[name].supports_json_mode
+        ]
+        try:
+            name, parsed = execute_provider_plan(eligible)
+        except GatewayExhaustedError as exc:
+            logger.warning('AI Gateway stopped safely (%s)', exc.code)
+            raise
+        cache.set(cache_key, json.dumps(parsed), self.cache_ttl)
+        logger.info('AI Gateway: Success via %s', name)
+        return parsed
 
 
 _gateway: Optional[ResilientAIGateway] = None

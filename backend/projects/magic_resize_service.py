@@ -6,6 +6,7 @@ Intelligently repositions and scales elements to fit different aspect ratios.
 """
 import copy
 import logging
+import math
 from typing import Optional
 
 logger = logging.getLogger('projects')
@@ -114,6 +115,32 @@ class MagicResizeService:
         preset = FORMAT_PRESETS.get(target_format)
         if not preset:
             raise ValueError(f'Unknown format: {target_format}')
+        if not isinstance(design_data, dict):
+            raise ValueError('Design data must be an object')
+        if (not isinstance(source_width, (int, float)) or isinstance(source_width, bool)
+                or not isinstance(source_height, (int, float)) or isinstance(source_height, bool)
+                or not math.isfinite(source_width) or not math.isfinite(source_height)
+                or source_width <= 0 or source_height <= 0):
+            raise ValueError('Source dimensions must be finite positive numbers')
+        if strategy not in {'smart', 'scale', 'center', 'fill'}:
+            raise ValueError(f'Unknown resize strategy: {strategy}')
+
+        elements = design_data.get('elements') or design_data.get('objects', [])
+        if not isinstance(elements, list) or any(not isinstance(element, dict) for element in elements):
+            raise ValueError('Design elements must be a list of objects')
+        for element in elements:
+            for container_key, fields in (('position', ('x', 'y')), ('size', ('width', 'height'))):
+                container = element.get(container_key, {})
+                if not isinstance(container, dict):
+                    raise ValueError(f'{container_key} must be an object')
+                for field in fields:
+                    value = container.get(field)
+                    if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value)):
+                        raise ValueError(f'{container_key}.{field} must be finite')
+            for field in ('left', 'top', 'width', 'height', 'scaleX', 'scaleY'):
+                value = element.get(field)
+                if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value)):
+                    raise ValueError(f'{field} must be finite')
 
         target_width = preset['width']
         target_height = preset['height']
@@ -128,8 +155,54 @@ class MagicResizeService:
             return self._center_resize(resized, source_width, source_height, target_width, target_height)
         elif strategy == 'fill':
             return self._fill_resize(resized, source_width, source_height, target_width, target_height)
-        else:
-            return self._smart_resize(resized, source_width, source_height, target_width, target_height)
+        raise ValueError(f'Unknown resize strategy: {strategy}')
+
+    @staticmethod
+    def layout_warnings(design_data: dict, target_width: int, target_height: int) -> list[dict]:
+        """Describe content overflow and pairwise overlap without deleting content."""
+        elements = design_data.get('elements') or design_data.get('objects', [])
+        bounds = []
+        warnings = []
+        for index, element in enumerate(elements):
+            pos = element.get('position', {})
+            size = element.get('size', {})
+            x = float(pos.get('x', element.get('left', 0)))
+            y = float(pos.get('y', element.get('top', 0)))
+            width = float(size.get('width', element.get('width', 0))) * float(element.get('scaleX', 1))
+            height = float(size.get('height', element.get('height', 0))) * float(element.get('scaleY', 1))
+            element_id = str(element.get('id', element.get('name', f'element-{index + 1}')))
+            if not all(math.isfinite(value) for value in (x, y, width, height)):
+                warnings.append({'kind': 'invalid_geometry', 'elements': [element_id], 'message': 'Element has non-finite geometry.'})
+                continue
+            bounds.append((element_id, x, y, x + width, y + height))
+            if x < 0 or y < 0 or x + width > target_width or y + height > target_height:
+                warnings.append({'kind': 'truncation', 'elements': [element_id], 'message': 'Element extends beyond the target canvas and may be clipped.'})
+            if element.get('type', element.get('component_type')) == 'group' and element.get('objects'):
+                warnings.append({'kind': 'unsupported_transform', 'elements': [element_id], 'message': 'Nested group children were preserved but not individually repositioned.'})
+
+        if design_data.get('vector_paths'):
+            warnings.append({'kind': 'unsupported_transform', 'elements': ['vector_paths'], 'message': 'Vector paths were preserved but not repositioned for this variant.'})
+        for layer in ('whiteboard_elements', 'components', 'layers', 'frames'):
+            if design_data.get(layer):
+                warnings.append({'kind': 'unsupported_transform', 'elements': [layer], 'message': f'The {layer} layer was preserved but not repositioned by this adapter.'})
+        if design_data.get('objects') and design_data.get('elements'):
+            warnings.append({'kind': 'unsupported_transform', 'elements': ['objects'], 'message': 'The secondary objects layer was preserved but only the active elements layer was repositioned.'})
+
+        checked_pairs = 0
+        overlap_limit = 100
+        overlap_count = 0
+        for index, first in enumerate(bounds):
+            for second in bounds[index + 1:]:
+                checked_pairs += 1
+                if checked_pairs > 25000 or overlap_count >= overlap_limit:
+                    warnings.append({'kind': 'analysis_limit', 'elements': [], 'message': 'Overlap analysis was capped; inspect this variant manually.'})
+                    return warnings
+                overlap_width = min(first[3], second[3]) - max(first[1], second[1])
+                overlap_height = min(first[4], second[4]) - max(first[2], second[2])
+                if overlap_width > 0 and overlap_height > 0:
+                    overlap_count += 1
+                    warnings.append({'kind': 'overlap', 'elements': [first[0], second[0]], 'message': 'Elements overlap in the adapted layout.'})
+        return warnings
 
     def batch_resize(
         self,
@@ -168,7 +241,8 @@ class MagicResizeService:
         - Elements near edges stay near edges
         - Center elements stay centered
         """
-        elements = data.get('elements', data.get('objects', []))
+        collection_key = 'elements' if data.get('elements') else 'objects'
+        elements = data.get(collection_key, [])
         if not elements:
             return data
 
@@ -183,8 +257,8 @@ class MagicResizeService:
             size = elem.get('size', {})
             ex = pos.get('x', elem.get('left', 0))
             ey = pos.get('y', elem.get('top', 0))
-            ew = size.get('width', elem.get('width', 100))
-            eh = size.get('height', elem.get('height', 100))
+            ew = size.get('width', elem.get('width', 100)) * float(elem.get('scaleX', 1))
+            eh = size.get('height', elem.get('height', 100)) * float(elem.get('scaleY', 1))
             elem_type = elem.get('type', elem.get('component_type', ''))
 
             # Determine element position zone (edge vs center)
@@ -221,36 +295,32 @@ class MagicResizeService:
 
             # Write back position
             if 'position' in new_elem:
-                new_elem['position'] = {'x': round(new_ex), 'y': round(new_ey)}
+                new_elem['position'] = {**new_elem['position'], 'x': round(new_ex), 'y': round(new_ey)}
             else:
                 new_elem['left'] = round(new_ex)
                 new_elem['top'] = round(new_ey)
 
-            if 'size' in new_elem:
-                new_elem['size'] = {'width': round(new_ew), 'height': round(new_eh)}
+            # Fabric stores base width/height and applies scaleX/scaleY afterward.
+            # Scaling both width and scale would distort the visible bounds twice.
+            if 'scaleX' in new_elem or 'scaleY' in new_elem:
+                new_elem['scaleX'] = float(new_elem.get('scaleX', 1)) * uniform_scale
+                new_elem['scaleY'] = float(new_elem.get('scaleY', 1)) * uniform_scale
+            elif 'size' in new_elem:
+                new_elem['size'] = {**new_elem['size'], 'width': round(new_ew), 'height': round(new_eh)}
             else:
                 new_elem['width'] = round(new_ew)
                 new_elem['height'] = round(new_eh)
 
-            # Scale other properties
-            if 'scaleX' in new_elem:
-                new_elem['scaleX'] = new_elem.get('scaleX', 1) * uniform_scale
-            if 'scaleY' in new_elem:
-                new_elem['scaleY'] = new_elem.get('scaleY', 1) * uniform_scale
-
             new_elements.append(new_elem)
 
-        if 'elements' in data:
-            data['elements'] = new_elements
-        elif 'objects' in data:
-            data['objects'] = new_elements
+        data[collection_key] = new_elements
 
         data['_resized'] = {'target_width': tw, 'target_height': th, 'strategy': 'smart'}
         return data
 
     def _scale_resize(self, data, sw, sh, tw, th):
         """Simple proportional scale of all elements."""
-        elements = data.get('elements', data.get('objects', []))
+        elements = data.get('elements') or data.get('objects', [])
         scale_x = tw / sw
         scale_y = th / sh
 
@@ -262,7 +332,7 @@ class MagicResizeService:
 
     def _center_resize(self, data, sw, sh, tw, th):
         """Scale uniformly and center content on the new canvas."""
-        elements = data.get('elements', data.get('objects', []))
+        elements = data.get('elements') or data.get('objects', [])
         uniform = min(tw / sw, th / sh)
         offset_x = (tw - sw * uniform) / 2
         offset_y = (th - sh * uniform) / 2
@@ -276,7 +346,7 @@ class MagicResizeService:
 
     def _fill_resize(self, data, sw, sh, tw, th):
         """Scale to fill (may crop) and center."""
-        elements = data.get('elements', data.get('objects', []))
+        elements = data.get('elements') or data.get('objects', [])
         scale = max(tw / sw, th / sh)
         offset_x = (tw - sw * scale) / 2
         offset_y = (th - sh * scale) / 2
@@ -301,7 +371,10 @@ class MagicResizeService:
             elem['left'] = round(elem.get('left', 0) * sx)
             elem['top'] = round(elem.get('top', 0) * sy)
 
-        if 'size' in elem:
+        if 'scaleX' in elem or 'scaleY' in elem:
+            elem['scaleX'] = float(elem.get('scaleX', 1)) * sx
+            elem['scaleY'] = float(elem.get('scaleY', 1)) * sy
+        elif 'size' in elem:
             elem['size']['width'] = round(elem['size'].get('width', 100) * sx)
             elem['size']['height'] = round(elem['size'].get('height', 100) * sy)
         else:

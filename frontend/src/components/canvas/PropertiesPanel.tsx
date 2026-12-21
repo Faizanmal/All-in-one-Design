@@ -69,6 +69,7 @@ interface PropertiesState extends Record<string, unknown> {
   fontStyle?: string;
   textAlign?: string;
   textDecoration?: string;
+  direction?: 'ltr' | 'rtl' | 'inherit';
   lineHeight?: number;
   letterSpacing?: number;
   textColor?: string;
@@ -85,6 +86,8 @@ const FONT_FAMILIES = [
   'Montserrat', 'Lato', 'Nunito', 'Raleway', 'Source Sans Pro',
   'Playfair Display', 'Merriweather', 'Georgia', 'Times New Roman',
   'Courier New', 'Fira Code', 'Verdana', 'Trebuchet MS',
+  'Noto Sans', 'Noto Sans Arabic', 'Noto Sans Devanagari', 'Noto Sans CJK SC',
+  'Nirmala UI', 'Microsoft YaHei',
 ];
 
 const FONT_WEIGHTS = [
@@ -119,6 +122,11 @@ export function PropertiesPanel({ selectedElements, onPropertyChange }: Properti
         top?: number;
         width?: number;
         height?: number;
+        scaleX?: number;
+        scaleY?: number;
+        getScaledWidth?: () => number;
+        getScaledHeight?: () => number;
+        getBoundingRect?: () => { left: number; top: number; width: number; height: number };
         angle?: number;
         opacity?: number;
         fill?: string;
@@ -133,15 +141,17 @@ export function PropertiesPanel({ selectedElements, onPropertyChange }: Properti
         fontStyle?: string;
         textAlign?: string;
         textDecoration?: string;
+        direction?: 'ltr' | 'rtl' | 'inherit';
         lineHeight?: number;
         charSpacing?: number;
       };
-      const w = el.width || 0;
-      const h = el.height || 0;
+      const rect = el.getBoundingRect?.();
+      const w = el.getScaledWidth?.() ?? ((el.width || 0) * (el.scaleX || 1));
+      const h = el.getScaledHeight?.() ?? ((el.height || 0) * (el.scaleY || 1));
       const shadow = el.shadow;
       return {
-        x: el.left || 0,
-        y: el.top || 0,
+        x: rect?.left ?? el.left ?? 0,
+        y: rect?.top ?? el.top ?? 0,
         width: w,
         height: h,
         rotation: el.angle || 0,
@@ -162,6 +172,7 @@ export function PropertiesPanel({ selectedElements, onPropertyChange }: Properti
         fontStyle: el.fontStyle || 'normal',
         textAlign: el.textAlign || 'left',
         textDecoration: el.textDecoration || '',
+        direction: el.direction || 'ltr',
         lineHeight: el.lineHeight || 1.16,
         letterSpacing: el.charSpacing || 0,
         textColor: el.fill || '#000000',
@@ -170,18 +181,24 @@ export function PropertiesPanel({ selectedElements, onPropertyChange }: Properti
     return {};
   }, [selectedElements]);
 
-  const [overrides, setOverrides] = useState<PropertiesState>({});
+  const [overrideState, setOverrideState] = useState<{ selection: FabricObject[]; values: PropertiesState }>({ selection: selectedElements, values: {} });
+  const overrides = overrideState.selection === selectedElements ? overrideState.values : {};
+  const updateOverrides = (update: (current: PropertiesState) => PropertiesState) => setOverrideState(current => ({
+    selection: selectedElements,
+    values: update(current.selection === selectedElements ? current.values : {}),
+  }));
   const properties = { ...derivedProperties, ...overrides };
 
   const handleChange = (key: string, value: unknown) => {
-    setOverrides(prev => ({ ...prev, [key]: value }));
+    if (typeof value === 'number' && !Number.isFinite(value)) return;
+    updateOverrides(prev => ({ ...prev, [key]: value }));
     onPropertyChange(key, value);
   };
 
   const handleWidthChange = (val: number) => {
     if (lockAspectRatio) {
       const newHeight = Math.round(val / aspectRatio);
-      setOverrides(prev => ({ ...prev, width: val, height: newHeight }));
+      updateOverrides(prev => ({ ...prev, width: val, height: newHeight }));
       onPropertyChange('width', val);
       onPropertyChange('height', newHeight);
     } else {
@@ -192,7 +209,7 @@ export function PropertiesPanel({ selectedElements, onPropertyChange }: Properti
   const handleHeightChange = (val: number) => {
     if (lockAspectRatio) {
       const newWidth = Math.round(val * aspectRatio);
-      setOverrides(prev => ({ ...prev, width: newWidth, height: val }));
+      updateOverrides(prev => ({ ...prev, width: newWidth, height: val }));
       onPropertyChange('width', newWidth);
       onPropertyChange('height', val);
     } else {
@@ -268,12 +285,12 @@ export function PropertiesPanel({ selectedElements, onPropertyChange }: Properti
                   <div>
                     <Label htmlFor="x" className="text-xs">X</Label>
                     <Input id="x" type="number" value={Math.round(properties.x ?? 0)}
-                      onChange={(e) => handleChange('left', parseFloat(e.target.value))} className="h-8 mt-1" />
+                      onChange={(e) => handleChange('x', parseFloat(e.target.value))} className="h-8 mt-1" />
                   </div>
                   <div>
                     <Label htmlFor="y" className="text-xs">Y</Label>
                     <Input id="y" type="number" value={Math.round(properties.y ?? 0)}
-                      onChange={(e) => handleChange('top', parseFloat(e.target.value))} className="h-8 mt-1" />
+                      onChange={(e) => handleChange('y', parseFloat(e.target.value))} className="h-8 mt-1" />
                   </div>
                 </div>
               </div>
@@ -284,7 +301,7 @@ export function PropertiesPanel({ selectedElements, onPropertyChange }: Properti
                   <Label className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Size</Label>
                   <Tooltip>
                     <TooltipTrigger asChild>
-                      <Button variant="ghost" size="icon" className="h-6 w-6"
+                      <Button variant="ghost" size="icon" className="h-6 w-6" aria-label={lockAspectRatio ? 'Unlock aspect ratio' : 'Lock aspect ratio'} aria-pressed={lockAspectRatio}
                         onClick={() => setLockAspectRatio(r => !r)}>
                         {lockAspectRatio
                           ? <Link2 className="h-3.5 w-3.5 text-primary" />
@@ -407,11 +424,22 @@ export function PropertiesPanel({ selectedElements, onPropertyChange }: Properti
 
               {/* Font Family */}
               <div>
-                <Label className="text-xs">Font Family</Label>
-                <select value={(properties.fontFamily as string) || 'Arial'}
+                <Label htmlFor="text-font-family" className="text-xs">Font Family</Label>
+                <select id="text-font-family" value={(properties.fontFamily as string) || 'Arial'}
                   onChange={(e) => handleChange('fontFamily', e.target.value)}
                   className="w-full mt-1 h-9 border rounded-md px-3 text-sm bg-background">
                   {FONT_FAMILIES.map(f => <option key={f} value={f}>{f}</option>)}
+                </select>
+              </div>
+
+              <div>
+                <Label htmlFor="text-direction" className="text-xs">Text direction</Label>
+                <select id="text-direction" value={properties.direction || 'ltr'}
+                  onChange={(e) => handleChange('direction', e.target.value)}
+                  className="w-full mt-1 h-9 border rounded-md px-3 text-sm bg-background">
+                  <option value="ltr">Left to right</option>
+                  <option value="rtl">Right to left</option>
+                  <option value="inherit">Automatic</option>
                 </select>
               </div>
 
@@ -440,7 +468,7 @@ export function PropertiesPanel({ selectedElements, onPropertyChange }: Properti
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button size="icon" variant={(properties.fontWeight === 'bold' || properties.fontWeight === '700') ? 'default' : 'outline'}
-                        className="h-8 w-8" onClick={() => handleChange('fontWeight', properties.fontWeight === 'bold' ? 'normal' : 'bold')}>
+                        className="h-8 w-8" aria-label="Toggle bold" onClick={() => handleChange('fontWeight', properties.fontWeight === 'bold' ? 'normal' : 'bold')}>
                         <Bold className="h-4 w-4" />
                       </Button>
                     </TooltipTrigger>
@@ -449,7 +477,7 @@ export function PropertiesPanel({ selectedElements, onPropertyChange }: Properti
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button size="icon" variant={properties.fontStyle === 'italic' ? 'default' : 'outline'}
-                        className="h-8 w-8" onClick={() => handleChange('fontStyle', properties.fontStyle === 'italic' ? 'normal' : 'italic')}>
+                        className="h-8 w-8" aria-label="Toggle italic" onClick={() => handleChange('fontStyle', properties.fontStyle === 'italic' ? 'normal' : 'italic')}>
                         <Italic className="h-4 w-4" />
                       </Button>
                     </TooltipTrigger>
@@ -458,7 +486,7 @@ export function PropertiesPanel({ selectedElements, onPropertyChange }: Properti
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button size="icon" variant={properties.textDecoration === 'underline' ? 'default' : 'outline'}
-                        className="h-8 w-8" onClick={() => handleChange('underline', properties.textDecoration !== 'underline')}>
+                        className="h-8 w-8" aria-label="Toggle underline" onClick={() => handleChange('underline', properties.textDecoration !== 'underline')}>
                         <Underline className="h-4 w-4" />
                       </Button>
                     </TooltipTrigger>
@@ -467,7 +495,7 @@ export function PropertiesPanel({ selectedElements, onPropertyChange }: Properti
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Button size="icon" variant={properties.textDecoration === 'line-through' ? 'default' : 'outline'}
-                        className="h-8 w-8" onClick={() => handleChange('linethrough', properties.textDecoration !== 'line-through')}>
+                        className="h-8 w-8" aria-label="Toggle strikethrough" onClick={() => handleChange('linethrough', properties.textDecoration !== 'line-through')}>
                         <Strikethrough className="h-4 w-4" />
                       </Button>
                     </TooltipTrigger>
@@ -489,7 +517,7 @@ export function PropertiesPanel({ selectedElements, onPropertyChange }: Properti
                     <Tooltip key={val}>
                       <TooltipTrigger asChild>
                         <Button size="icon" variant={properties.textAlign === val ? 'default' : 'outline'}
-                          className="h-8 w-8 flex-1" onClick={() => handleChange('textAlign', val)}>
+                          className="h-8 w-8 flex-1" aria-label={`Align text ${val}`} onClick={() => handleChange('textAlign', val)}>
                           <Icon className="h-4 w-4" />
                         </Button>
                       </TooltipTrigger>

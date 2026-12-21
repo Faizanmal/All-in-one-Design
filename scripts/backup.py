@@ -67,10 +67,18 @@ def backup_database(compose_file: str, backup_dir: Path, stamp: str) -> Path:
         "db",
         "sh",
         "-c",
-        f'pg_dump -U "{db_user}" -d "{db_name}" --no-owner --no-privileges | gzip -c',
+        f'set -o pipefail; pg_dump -U "{db_user}" -d "{db_name}" --no-owner --no-privileges | gzip -c',
     ]
     with out.open("wb") as fh:
         run(cmd, stdout=fh)
+    if out.stat().st_size == 0:
+        out.unlink(missing_ok=True)
+        raise RuntimeError("Database backup is empty")
+    # Stream the archive once to reject truncated dumps before the release moves on.
+    import gzip
+    with gzip.open(out, "rb") as backup:
+        while backup.read(1024 * 1024):
+            pass
     logger.info("Database backup: %s (%.2f MB)", out, out.stat().st_size / 1024 / 1024)
     return out
 

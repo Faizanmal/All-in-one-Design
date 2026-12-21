@@ -120,12 +120,22 @@ class TrackUsageSerializer(serializers.Serializer):
         'insert', 'update', 'delete', 'detach', 'swap',
         'style_apply', 'style_detach', 'library_publish', 'library_update'
     ])
-    component_id = serializers.CharField(required=False, allow_blank=True)
+    component_id = serializers.RegexField(r'^[A-Za-z0-9._:/-]{1,100}$', required=False)
     component_name = serializers.CharField(required=False, allow_blank=True)
-    style_id = serializers.CharField(required=False, allow_blank=True)
+    style_id = serializers.RegexField(r'^[A-Za-z0-9._:/-]{1,100}$', required=False)
     style_name = serializers.CharField(required=False, allow_blank=True)
     project_id = serializers.IntegerField(required=False)
     metadata = serializers.JSONField(default=dict)
+
+    def validate_metadata(self, value):
+        from analytics.event_schema import sensitive_paths
+        if not isinstance(value, dict):
+            raise serializers.ValidationError('Metadata must be an object.')
+        if value:
+            raise serializers.ValidationError('Detailed design-system metadata is not collected; send stable identifiers only.')
+        if list(sensitive_paths(value)):
+            raise serializers.ValidationError('Sensitive metadata is not allowed.')
+        return value
 
 
 class AnalyticsQuerySerializer(serializers.Serializer):

@@ -161,24 +161,46 @@ class LocalStorageService:
         os.makedirs(self.storage_dir, exist_ok=True)
     
     def upload_file(self, file_obj, folder: str = 'uploads', filename: Optional[str] = None) -> Optional[str]:
-        """Save file locally"""
+        """Save file locally — rejects path traversal in folder/filename."""
         if filename is None:
-            ext = file_obj.name.split('.')[-1] if '.' in file_obj.name else ''
+            raw = getattr(file_obj, 'name', '') or ''
+            base = raw.replace('\\', '/').split('/')[-1]
+            if '..' in base or '\x00' in base:
+                base = 'upload.bin'
+            ext = base.split('.')[-1] if '.' in base else ''
             filename = f"{uuid.uuid4()}.{ext}" if ext else str(uuid.uuid4())
-        
+        else:
+            filename = filename.replace('\\', '/').split('/')[-1]
+            if '..' in filename or '\x00' in filename or not filename:
+                return None
+
+        # Flatten folder segments; block traversal
+        safe_parts = []
+        for part in str(folder).replace('\\', '/').split('/'):
+            if not part or part in ('.', '..'):
+                continue
+            if '\x00' in part:
+                return None
+            safe_parts.append(part)
+        folder = '/'.join(safe_parts) or 'uploads'
+
         folder_path = os.path.join(self.storage_dir, folder)
         os.makedirs(folder_path, exist_ok=True)
-        
-        file_path = os.path.join(folder_path, filename)
-        
+
+        file_path = os.path.abspath(os.path.join(folder_path, filename))
+        if not file_path.startswith(os.path.abspath(self.storage_dir) + os.sep):
+            return None
+
         try:
             with open(file_path, 'wb+') as destination:
-                for chunk in file_obj.chunks():
-                    destination.write(chunk)
-            
-            # Return relative URL
+                if hasattr(file_obj, 'chunks'):
+                    for chunk in file_obj.chunks():
+                        destination.write(chunk)
+                else:
+                    destination.write(file_obj.read())
+
             return f"/media/{folder}/{filename}"
-            
+
         except Exception as e:
             print(f"Local storage error: {e}")
             return None

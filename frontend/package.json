@@ -9,6 +9,11 @@
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",
+    "test:e2e:browser": "playwright test",
+    "test:performance": "vitest run src/lib/canvas-geometry.performance.test.ts src/__tests__/e2e/canvas-precision.test.tsx",
+    "performance:dashboard": "node scripts/performance-dashboard.cjs",
+    "test:typography-visual": "node scripts/verify-typography-layout.cjs",
+    "test:visual-design": "node scripts/verify-design-system-visual.cjs",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:ui": "vitest --ui"
@@ -72,6 +77,7 @@
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.4",
+    "@playwright/test": "^1.65.1",
     "@tailwindcss/postcss": "^4",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
@@ -81,6 +87,7 @@
     "@types/react-dom": "^19",
     "@types/react-syntax-highlighter": "^15.5.13",
     "@vitejs/plugin-react": "^6.0.1",
+    "axe-core": "^4.11.1",
     "babel-plugin-react-compiler": "1.0.0",
     "baseline-browser-mapping": "^2.9.0",
     "eslint": "^9.39.3",

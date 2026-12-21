@@ -1,7 +1,7 @@
 from rest_framework import serializers
 from .models import (
     TemplateCategory, MarketplaceTemplate, TemplateVersion, TemplateReview,
-    TemplatePurchase, CreatorProfile, CreatorPayout,
+    TemplatePurchase, TemplateLicenseGrant, CreatorProfile, CreatorPayout,
     TemplateCollection
 )
 
@@ -29,7 +29,7 @@ class TemplateCategorySerializer(serializers.ModelSerializer):
 
 class MarketplaceTemplateListSerializer(serializers.ModelSerializer):
     """Serializer for template listings"""
-    creator_name = serializers.CharField(source='creator.username', read_only=True)
+    creator_name = serializers.SerializerMethodField()
     category_name = serializers.CharField(source='category.name', read_only=True)
     effective_price = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
     is_favorited = serializers.SerializerMethodField()
@@ -41,6 +41,7 @@ class MarketplaceTemplateListSerializer(serializers.ModelSerializer):
             'id', 'title', 'slug', 'short_description', 'thumbnail',
             'category', 'category_name', 'creator', 'creator_name',
             'pricing_type', 'price', 'sale_price', 'effective_price',
+            'license_type', 'commercial_use',
             'downloads', 'average_rating', 'rating_count',
             'is_featured', 'is_editors_choice', 'is_favorited', 'is_purchased',
             'canvas_width', 'canvas_height', 'created_at'
@@ -51,6 +52,9 @@ class MarketplaceTemplateListSerializer(serializers.ModelSerializer):
         if request and request.user.is_authenticated:
             return obj.user_favorites.filter(user=request.user).exists()
         return False
+
+    def get_creator_name(self, obj) -> str:
+        return obj.creator.username if obj.creator_id else 'Former creator'
     
     def get_is_purchased(self, obj) -> bool:
         request = self.context.get('request')
@@ -63,7 +67,7 @@ class MarketplaceTemplateListSerializer(serializers.ModelSerializer):
 
 class MarketplaceTemplateSerializer(serializers.ModelSerializer):
     """Full serializer for template details"""
-    creator_name = serializers.CharField(source='creator.username', read_only=True)
+    creator_name = serializers.SerializerMethodField()
     creator_profile = serializers.SerializerMethodField()
     category_name = serializers.CharField(source='category.name', read_only=True)
     effective_price = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
@@ -89,10 +93,12 @@ class MarketplaceTemplateSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             'downloads', 'views', 'favorites', 'average_rating', 'rating_count',
-            'created_at', 'updated_at', 'published_at'
+            'creator', 'creator_name', 'creator_profile', 'created_at', 'updated_at', 'published_at'
         ]
     
     def get_creator_profile(self, obj):
+        if not obj.creator_id:
+            return None
         try:
             profile = obj.creator.creator_profile
             return {
@@ -103,6 +109,9 @@ class MarketplaceTemplateSerializer(serializers.ModelSerializer):
             }
         except CreatorProfile.DoesNotExist:
             return None
+
+    def get_creator_name(self, obj) -> str:
+        return obj.creator.username if obj.creator_id else 'Former creator'
     
     def get_is_favorited(self, obj) -> bool:
         request = self.context.get('request')
@@ -166,9 +175,24 @@ class TemplatePurchaseSerializer(serializers.ModelSerializer):
         model = TemplatePurchase
         fields = [
             'id', 'template', 'template_title', 'amount', 'currency',
-            'status', 'purchased_at'
+            'status', 'license_type_snapshot', 'commercial_use_snapshot',
+            'license_terms_version', 'license_terms_snapshot', 'purchased_at'
         ]
         read_only_fields = ['amount', 'currency', 'status', 'purchased_at']
+
+
+class TemplateLicenseGrantSerializer(serializers.ModelSerializer):
+    template_slug = serializers.CharField(source='template.slug', read_only=True)
+    project_id = serializers.IntegerField(read_only=True, allow_null=True)
+
+    class Meta:
+        model = TemplateLicenseGrant
+        fields = [
+            'id', 'template_title_snapshot', 'template_slug', 'project_id',
+            'license_type_snapshot', 'commercial_use_snapshot',
+            'license_terms_version', 'license_terms_snapshot', 'created_at',
+        ]
+        read_only_fields = fields
 
 
 class CreatorProfileSerializer(serializers.ModelSerializer):

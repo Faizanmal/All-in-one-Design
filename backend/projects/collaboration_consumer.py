@@ -16,6 +16,7 @@ class CollaborativeCanvasConsumer(AsyncWebsocketConsumer):
     """
     
     async def connect(self):
+        self.authorized = False
         self.user = self.scope["user"]
         self.project_id = self.scope['url_route']['kwargs']['project_id']
         self.room_group_name = f'canvas_{self.project_id}'
@@ -37,6 +38,7 @@ class CollaborativeCanvasConsumer(AsyncWebsocketConsumer):
         )
         
         await self.accept()
+        self.authorized = True
         
         # Create or update collaboration session
         self.session_id = str(uuid.uuid4())
@@ -61,32 +63,72 @@ class CollaborativeCanvasConsumer(AsyncWebsocketConsumer):
         }))
 
     async def disconnect(self, close_code):
-        # Remove session
-        await self.remove_collaboration_session()
-        
-        # Notify others that user left
-        await self.channel_layer.group_send(
-            self.room_group_name,
-            {
-                'type': 'user_left',
-                'user_id': self.user.id,
-                'username': self.user.username
-            }
-        )
-        
-        # Leave room group
-        await self.channel_layer.group_discard(
-            self.room_group_name,
-            self.channel_name
-        )
+        if getattr(self, 'authorized', False):
+            await self.remove_collaboration_session()
+            await self.channel_layer.group_send(
+                self.room_group_name,
+                {
+                    'type': 'user_left',
+                    'user_id': self.user.id,
+                    'username': self.user.username
+                }
+            )
+            await self.channel_layer.group_discard(
+                self.room_group_name,
+                self.channel_name
+            )
 
     async def receive(self, text_data):
         """Handle messages from WebSocket"""
         try:
             data = json.loads(text_data)
-            action = data.get('action')
-            
-            # Route different actions
+        except (json.JSONDecodeError, TypeError):
+            await self.send(text_data=json.dumps({
+                'type': 'error',
+                'code': 'invalid_message',
+                'message': 'Message must contain valid JSON.',
+                'trace_id': str(uuid.uuid4()),
+            }))
+            return
+        if not isinstance(data, dict):
+            await self.send(text_data=json.dumps({
+                'type': 'error', 'code': 'invalid_message',
+                'message': 'Message must be a JSON object.', 'trace_id': str(uuid.uuid4()),
+            }))
+            return
+        action = data.get('action')
+        actions = {
+            'cursor_move', 'element_update', 'element_create', 'element_delete',
+            'selection_change', 'viewport_change', 'design_sync', 'ping',
+        }
+        if action not in actions:
+            await self.send(text_data=json.dumps({
+                'type': 'error',
+                'code': 'unknown_action',
+                'message': 'Unknown collaboration action.',
+                'trace_id': str(uuid.uuid4()),
+            }))
+            return
+
+        if action != 'ping' and not await self.check_project_access():
+            await self.send(text_data=json.dumps({
+                'type': 'error', 'code': 'permission_denied',
+                'message': 'Room access was revoked.', 'trace_id': str(uuid.uuid4()),
+            }))
+            await self.close(code=4003)
+            return
+        edit_actions = {'element_update', 'element_create', 'element_delete', 'design_sync'}
+        if action in edit_actions and not await self.check_project_edit():
+            await self.send(text_data=json.dumps({
+                'type': 'error',
+                'code': 'permission_denied',
+                'message': 'Role cannot edit this room (revoked or view-only)',
+                'trace_id': str(uuid.uuid4()),
+                'action': action,
+            }))
+            return
+
+        try:
             if action == 'cursor_move':
                 await self.handle_cursor_move(data)
             elif action == 'element_update':
@@ -103,9 +145,13 @@ class CollaborativeCanvasConsumer(AsyncWebsocketConsumer):
                 await self.handle_design_sync(data)
             elif action == 'ping':
                 await self.send(text_data=json.dumps({'type': 'pong'}))
-                
-        except json.JSONDecodeError:
-            pass
+        except (TypeError, ValueError, KeyError):
+            await self.send(text_data=json.dumps({
+                'type': 'error',
+                'code': 'invalid_operation',
+                'message': 'Collaboration operation is invalid.',
+                'trace_id': str(uuid.uuid4()),
+            }))
 
     async def handle_design_sync(self, data):
         """Broadcast a full Fabric JSON snapshot to collaborators."""
@@ -230,8 +276,24 @@ class CollaborativeCanvasConsumer(AsyncWebsocketConsumer):
         await self.update_session_viewport(viewport)
 
     # Channel layer event handlers
+    async def _close_if_access_revoked(self):
+        if await self.check_project_access():
+            return False
+        await self.close(code=4003)
+        return True
+
+    async def workspace_access_revoked(self, event):
+        if int(event.get('user_id', -1)) != self.user.id:
+            return
+        await self.send(text_data=json.dumps({
+            'type': 'error', 'code': 'workspace_access_revoked',
+            'message': 'Workspace access was removed.',
+        }))
+        await self.close(code=4003)
+
     async def user_joined(self, event):
         """Send user joined notification"""
+        if await self._close_if_access_revoked(): return
         if event['user_id'] != self.user.id:
             await self.send(text_data=json.dumps({
                 'type': 'user_joined',
@@ -242,6 +304,7 @@ class CollaborativeCanvasConsumer(AsyncWebsocketConsumer):
 
     async def user_left(self, event):
         """Send user left notification"""
+        if await self._close_if_access_revoked(): return
         if event['user_id'] != self.user.id:
             await self.send(text_data=json.dumps({
                 'type': 'user_left',
@@ -251,6 +314,7 @@ class CollaborativeCanvasConsumer(AsyncWebsocketConsumer):
 
     async def cursor_update(self, event):
         """Send cursor position update"""
+        if await self._close_if_access_revoked(): return
         if event['user_id'] != self.user.id:
             await self.send(text_data=json.dumps({
                 'type': 'cursor_update',
@@ -261,6 +325,7 @@ class CollaborativeCanvasConsumer(AsyncWebsocketConsumer):
 
     async def element_updated(self, event):
         """Send element update"""
+        if await self._close_if_access_revoked(): return
         if event['user_id'] != self.user.id:
             await self.send(text_data=json.dumps({
                 'type': 'element_updated',
@@ -273,6 +338,7 @@ class CollaborativeCanvasConsumer(AsyncWebsocketConsumer):
 
     async def element_created(self, event):
         """Send element creation"""
+        if await self._close_if_access_revoked(): return
         if event['user_id'] != self.user.id:
             await self.send(text_data=json.dumps({
                 'type': 'element_created',
@@ -284,6 +350,7 @@ class CollaborativeCanvasConsumer(AsyncWebsocketConsumer):
 
     async def element_deleted(self, event):
         """Send element deletion"""
+        if await self._close_if_access_revoked(): return
         if event['user_id'] != self.user.id:
             await self.send(text_data=json.dumps({
                 'type': 'element_deleted',
@@ -295,6 +362,7 @@ class CollaborativeCanvasConsumer(AsyncWebsocketConsumer):
 
     async def selection_changed(self, event):
         """Send selection change"""
+        if await self._close_if_access_revoked(): return
         if event['user_id'] != self.user.id:
             await self.send(text_data=json.dumps({
                 'type': 'selection_changed',
@@ -305,6 +373,7 @@ class CollaborativeCanvasConsumer(AsyncWebsocketConsumer):
 
     async def design_synced(self, event):
         """Send full design snapshot to collaborators"""
+        if await self._close_if_access_revoked(): return
         if event['user_id'] != self.user.id:
             await self.send(text_data=json.dumps({
                 'type': 'design_synced',
@@ -317,13 +386,20 @@ class CollaborativeCanvasConsumer(AsyncWebsocketConsumer):
     # Database operations
     @database_sync_to_async
     def check_project_access(self):
-        """Check if user has access to project"""
+        """Join collaborative canvas room (view/join_room)."""
+        from projects.object_access import can
         try:
             project = Project.objects.get(id=self.project_id)
-            return (
-                project.user == self.user or 
-                self.user in project.collaborators.all()
-            )
+            return can(self.user, project, "join_room")
+        except Project.DoesNotExist:
+            return False
+
+    @database_sync_to_async
+    def check_project_edit(self):
+        from projects.object_access import can
+        try:
+            project = Project.objects.get(id=self.project_id)
+            return can(self.user, project, "edit_room")
         except Project.DoesNotExist:
             return False
 

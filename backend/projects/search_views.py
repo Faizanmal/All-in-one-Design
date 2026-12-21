@@ -7,7 +7,7 @@ from rest_framework.permissions import AllowAny
 from django.utils.dateparse import parse_datetime
 from .search_service import SearchService
 from .serializers import ProjectSerializer
-from analytics.models import UserActivity
+from analytics.tracking import record_product_event
 
 
 @api_view(['GET', 'POST'])
@@ -114,16 +114,10 @@ def search_projects(request):
     
     # Track search activity
     if user and user.is_authenticated:
-        UserActivity.objects.create(
-            user=user,
-            action='search',
-            description=f"Searched for: {query}" if query else "Browsed projects",
-            metadata={
-                'query': query,
-                'filters': filters,
-                'result_count': results.count()
-            }
-        )
+        record_product_event(user, 'search_activity', {
+            'search_type': 'projects',
+            'result_count': results.count(),
+        })
     
     # Pagination
     total_count = results.count()

@@ -158,6 +158,22 @@ export function ComponentLibrary({ canvas, onInsertComponent }: ComponentLibrary
         top: 100,
       });
 
+      const createId = () => globalThis.crypto?.randomUUID?.() ?? `component-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const componentInstance = {
+        schemaVersion: 1,
+        id: createId(),
+        definitionId: component.id,
+        definitionVersion: 1,
+        properties: { name: component.name, ...(component.data as Record<string, unknown>) },
+        overrides: {},
+      };
+      group.set('component_instance', componentInstance);
+      const serializeGroup = group.toObject.bind(group);
+      group.toObject = (() => ({
+        ...serializeGroup(),
+        component_instance: componentInstance,
+      })) as typeof group.toObject;
+
       canvas.add(group);
       canvas.renderAll();
     }

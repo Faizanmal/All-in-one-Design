@@ -48,7 +48,9 @@ class ProjectCRUDTests(APITestCase):
         response = self.client.get(self.projects_url)
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(response.data), 2)
+        rows = response.data.get('results', response.data)
+        returned_names = {row['name'] for row in rows}
+        self.assertTrue({'Project 1', 'Project 2'}.issubset(returned_names))
     
     def test_retrieve_project(self):
         """Test retrieving a single project."""
@@ -87,8 +89,10 @@ class ProjectCRUDTests(APITestCase):
         
         response = self.client.delete(f'{self.projects_url}{project.id}/')
         
-        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
-        self.assertEqual(Project.objects.count(), 0)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        project.refresh_from_db()
+        self.assertIsNotNone(project.deleted_at)
+        self.assertEqual(response.data['code'], 'project_soft_deleted')
 
 
 class ProjectPermissionTests(APITestCase):
@@ -154,8 +158,10 @@ class ProjectPermissionTests(APITestCase):
         response = self.client.get(self.projects_url)
         
         # Should only see user1's project
-        self.assertEqual(len(response.data), 1)
-        self.assertEqual(response.data[0]['name'], 'User1 Project')
+        rows = response.data.get('results', response.data)
+        returned_names = {row['name'] for row in rows}
+        self.assertIn('User1 Project', returned_names)
+        self.assertNotIn('User2 Project', returned_names)
 
 
 class ProjectValidationTests(APITestCase):

@@ -35,6 +35,7 @@ import {
 } from '@/components/ui/tooltip';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { vectorPathToSvg } from '@/lib/vector-geometry';
 
 interface Point {
   x: number;
@@ -253,17 +254,9 @@ export function VectorEditor({ width = 800, height = 600, onPathChange, initialP
     console.log(`Boolean ${op} on:`, selectedPaths);
   }, [selectedPaths]);
 
-  const pathToSvg = (path: VectorPath): string => {
-    if (!path.points.length) return '';
-    let d = `M ${path.points[0].x} ${path.points[0].y}`;
-    for (let i = 1; i < path.points.length; i++) {
-      const pt = path.points[i], prev = path.points[i - 1];
-      if (pt.handleIn && prev.handleOut) d += ` C ${prev.handleOut.x} ${prev.handleOut.y} ${pt.handleIn.x} ${pt.handleIn.y} ${pt.x} ${pt.y}`;
-      else d += ` L ${pt.x} ${pt.y}`;
-    }
-    if (path.closed) d += ' Z';
-    return d;
-  };
+  const pathToSvg = (path: VectorPath): string => path.points.length === 1
+    ? `M ${path.points[0].x} ${path.points[0].y}`
+    : vectorPathToSvg(path);
 
   const renderDragPreview = () => {
     if (!dragState) return null;

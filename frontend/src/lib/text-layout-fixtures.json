@@ -1,0 +1,26 @@
+[
+  {
+    "id": "latin-arial",
+    "fontFamily": "Arial",
+    "text": "Hamburgefontsiv 123 — editable text",
+    "direction": "ltr"
+  },
+  {
+    "id": "devanagari-nirmala",
+    "fontFamily": "Nirmala UI",
+    "text": "नमस्ते दुनिया — देवनागरी",
+    "direction": "ltr"
+  },
+  {
+    "id": "arabic-arial",
+    "fontFamily": "Arial",
+    "text": "العربية تصميم قابل للتحرير",
+    "direction": "rtl"
+  },
+  {
+    "id": "cjk-yahei",
+    "fontFamily": "Microsoft YaHei",
+    "text": "中文排版与字体导出",
+    "direction": "ltr"
+  }
+]

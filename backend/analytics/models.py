@@ -19,6 +19,12 @@ class UserActivity(models.Model):
         ('asset_upload', 'Asset Uploaded'),
         ('template_use', 'Template Used'),
         ('collaboration_invite', 'Collaboration Invite'),
+        ('activation', 'Activation Milestone'),
+        ('design_edit', 'Design Edit Saved'),
+        ('editor_error', 'Editor Error Category'),
+        ('brand_component_reuse', 'Brand Component Reused'),
+        ('retention_return', 'Retention Return'),
+        ('search_activity', 'Search Activity'),
     )
     
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='activities')
@@ -29,6 +35,7 @@ class UserActivity(models.Model):
     ip_address = models.GenericIPAddressField(null=True, blank=True)
     user_agent = models.TextField(blank=True)
     metadata = models.JSONField(default=dict, blank=True)
+    idempotency_key = models.CharField(max_length=80, null=True, blank=True)
     
     # Performance tracking
     duration_ms = models.IntegerField(null=True, blank=True, help_text="Duration in milliseconds")
@@ -38,6 +45,13 @@ class UserActivity(models.Model):
         indexes = [
             models.Index(fields=['user', '-timestamp']),
             models.Index(fields=['activity_type', '-timestamp']),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'idempotency_key'],
+                condition=models.Q(idempotency_key__isnull=False),
+                name='uniq_user_activity_idempotency',
+            ),
         ]
     
     def __str__(self):

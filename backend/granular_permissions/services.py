@@ -38,7 +38,8 @@ class PermissionChecker:
         page_id: Optional[str] = None
     ) -> bool:
         """Check if user has permission on project or page using high-speed distributed cache"""
-        if project.owner_id == self.user.id:
+        owner_id = getattr(project, "user_id", None) or getattr(project, "owner_id", None)
+        if owner_id == self.user.id:
             return True
 
         # Construct Zanzibar-style tuple cache key
@@ -108,7 +109,8 @@ class PermissionChecker:
     
     def get_effective_permissions(self, project) -> Dict[str, Any]:
         """Get all effective permissions for user on project"""
-        if project.owner_id == self.user.id:
+        owner_id = getattr(project, "user_id", None) or getattr(project, "owner_id", None)
+        if owner_id == self.user.id:
             return {
                 'level': 'owner',
                 'can_view': True, 'can_edit': True, 'can_comment': True,
@@ -321,8 +323,11 @@ class PermissionManager:
         """Create a share link for project"""
         from .models import ShareLink
         import secrets
+        from django.contrib.auth.hashers import make_password
         
         token = secrets.token_urlsafe(32)
+        if kwargs.get('password'):
+            kwargs['password'] = make_password(kwargs['password'])
         
         link = ShareLink.objects.create(
             project=project,
@@ -339,14 +344,17 @@ class PermissionManager:
         """Validate and return share link info"""
         from .models import ShareLink
         from django.utils import timezone
+
+        if not isinstance(token, str) or not token or len(token) > 100:
+            return None
         
         try:
-            link = ShareLink.objects.get(token=token, is_active=True)
+            link = ShareLink.objects.select_related('project').get(token=token, is_active=True)
         except ShareLink.DoesNotExist:
             return None
         
         # Check expiration
-        if link.expires_at and link.expires_at < timezone.now():
+        if link.expires_at and link.expires_at <= timezone.now():
             return None
         
         # Check usage limit
@@ -361,6 +369,19 @@ class PermissionManager:
             'allowed_pages': link.allowed_pages,
             'requires_password': bool(link.password),
         }
+
+    @staticmethod
+    def consume_share_link(token: str) -> bool:
+        """Atomically record one successful use, enforcing max_uses under concurrency."""
+        from django.db.models import F, Q
+        from django.utils import timezone
+        from .models import ShareLink
+
+        now = timezone.now()
+        eligible = ShareLink.objects.filter(token=token, is_active=True).filter(
+            Q(expires_at__isnull=True) | Q(expires_at__gt=now)
+        ).filter(Q(max_uses__isnull=True) | Q(use_count__lt=F('max_uses')))
+        return eligible.update(use_count=F('use_count') + 1) == 1
 
 
 def setup_default_permissions():

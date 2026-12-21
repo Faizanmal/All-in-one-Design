@@ -25,7 +25,7 @@ class HeatmapViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     
     def get_queryset(self):
-        return Heatmap.objects.filter(project__owner=self.request.user)
+        return Heatmap.objects.filter(project__user=self.request.user)
     
     @action(detail=False, methods=['post'])
     def generate(self, request):
@@ -57,7 +57,7 @@ class UserFlowViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     
     def get_queryset(self):
-        return UserFlow.objects.filter(project__owner=self.request.user)
+        return UserFlow.objects.filter(project__user=self.request.user)
     
     @action(detail=False, methods=['post'])
     def analyze(self, request):
@@ -83,23 +83,36 @@ class DesignSessionViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     
     def get_queryset(self):
-        return DesignSession.objects.filter(project__owner=self.request.user)
+        return DesignSession.objects.filter(project__user=self.request.user)
     
     @action(detail=False, methods=['post'])
     def start(self, request):
         """Start a new session"""
-        session = DesignSession.objects.create(
-            project_id=request.data.get('project_id'),
-            session_id=request.data.get('session_id'),
-            user=request.user if request.user.is_authenticated else None,
-            device_type=request.data.get('device_type', ''),
-            browser=request.data.get('browser', ''),
-            os=request.data.get('os', ''),
-            screen_width=request.data.get('screen_width'),
-            screen_height=request.data.get('screen_height'),
-            started_at=timezone.now()
-        )
-        return Response(DesignSessionSerializer(session).data, status=status.HTTP_201_CREATED)
+        from projects.models import Project
+        from .privacy import run_with_product_analytics_consent
+        project_id = request.data.get('project_id')
+        if not Project.objects.filter(id=project_id, user=request.user).exists():
+            return Response({'error': 'Project not found'}, status=status.HTTP_404_NOT_FOUND)
+        from uuid import uuid4
+        created = {}
+
+        device_type = request.data.get('device_type', '')
+        if device_type not in ('desktop', 'mobile', 'tablet'):
+            device_type = ''
+
+        def create_session():
+            created['session'] = DesignSession.objects.create(
+                project_id=project_id,
+                session_id=str(uuid4()),
+                user=request.user,
+                device_type=device_type,
+                browser='', os='', screen_width=None, screen_height=None,
+                started_at=timezone.now()
+            )
+
+        if not run_with_product_analytics_consent(request.user, create_session):
+            return Response({'accepted': False, 'reason': 'product_analytics_opt_out'}, status=status.HTTP_202_ACCEPTED)
+        return Response(DesignSessionSerializer(created['session']).data, status=status.HTTP_201_CREATED)
     
     @action(detail=True, methods=['post'])
     def end(self, request, pk=None):
@@ -114,18 +127,23 @@ class DesignSessionViewSet(viewsets.ModelViewSet):
     def track_interaction(self, request, pk=None):
         """Track an interaction"""
         session = self.get_object()
-        
-        interaction = DesignInteraction.objects.create(
-            session=session,
-            interaction_type=request.data.get('type'),
-            x=request.data.get('x'),
-            y=request.data.get('y'),
-            element_id=request.data.get('element_id', ''),
-            element_type=request.data.get('element_type', ''),
-            page_id=request.data.get('page_id', ''),
-            timestamp=timezone.now(),
-            metadata=request.data.get('metadata', {})
-        )
+        from .privacy import run_with_product_analytics_consent
+        created = {}
+
+        def create_interaction():
+            created['interaction'] = DesignInteraction.objects.create(
+                session=session,
+                interaction_type=request.data.get('type'),
+                x=request.data.get('x'), y=request.data.get('y'),
+                element_id=request.data.get('element_id', ''),
+                element_type=request.data.get('element_type', ''),
+                page_id=request.data.get('page_id', ''),
+                timestamp=timezone.now(), metadata={}
+            )
+
+        if not run_with_product_analytics_consent(request.user, create_interaction):
+            return Response({'accepted': False, 'reason': 'product_analytics_opt_out'}, status=status.HTTP_202_ACCEPTED)
+        interaction = created['interaction']
         
         if request.data.get('type') == 'click':
             session.click_count += 1
@@ -140,7 +158,7 @@ class DesignMetricViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     
     def get_queryset(self):
-        return DesignMetric.objects.filter(project__owner=self.request.user)
+        return DesignMetric.objects.filter(project__user=self.request.user)
     
     @action(detail=False, methods=['get'])
     def overview(self, request):
@@ -182,7 +200,7 @@ class ElementAnalyticsViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     
     def get_queryset(self):
-        return ElementAnalytics.objects.filter(project__owner=self.request.user)
+        return ElementAnalytics.objects.filter(project__user=self.request.user)
     
     @action(detail=False, methods=['get'])
     def top_elements(self, request):
@@ -202,7 +220,7 @@ class ConversionGoalViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     
     def get_queryset(self):
-        return ConversionGoal.objects.filter(project__owner=self.request.user)
+        return ConversionGoal.objects.filter(project__user=self.request.user)
     
     @action(detail=True, methods=['post'])
     def track_conversion(self, request, pk=None):

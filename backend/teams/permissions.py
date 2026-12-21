@@ -11,11 +11,11 @@ class IsTeamMember(permissions.BasePermission):
     def has_object_permission(self, request, view, obj):
         # For Team objects
         if hasattr(obj, 'members'):
-            return obj.members.filter(id=request.user.id).exists()
+            return TeamMembership.objects.filter(team=obj, user=request.user, is_active=True).exists()
         
         # For objects with team FK
         if hasattr(obj, 'team'):
-            return obj.team.members.filter(id=request.user.id).exists()
+            return TeamMembership.objects.filter(team=obj.team, user=request.user, is_active=True).exists()
         
         return False
 

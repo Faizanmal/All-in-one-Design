@@ -1,0 +1,93 @@
+{
+  "by_category": {
+    "logo": {
+      "cases": 5,
+      "components": 23,
+      "editable": 5,
+      "overlaps": 0,
+      "required_content": 5,
+      "schema_valid": 5
+    },
+    "marketing": {
+      "cases": 5,
+      "components": 46,
+      "editable": 5,
+      "overlaps": 0,
+      "required_content": 5,
+      "schema_valid": 5
+    },
+    "social": {
+      "cases": 5,
+      "components": 46,
+      "editable": 5,
+      "overlaps": 0,
+      "required_content": 5,
+      "schema_valid": 5
+    },
+    "ui": {
+      "cases": 5,
+      "components": 177,
+      "editable": 5,
+      "overlaps": 0,
+      "required_content": 0,
+      "schema_valid": 5
+    }
+  },
+  "corpus_sha256": "05eb4c775ebe91387c2f2fec0bf0290ecfde9194d30a8dd2469ef28d9809e969",
+  "corpus_version": "text-to-design-eval-v1",
+  "evaluation_trace_id": "eval_1388ccb0b460847bc7205b03",
+  "failures": [],
+  "metrics": {
+    "case_count": 20,
+    "component_count": 292,
+    "editable_cases": 20,
+    "editable_rate": 1.0,
+    "estimated_token_units": 8076,
+    "overlap_count": 0,
+    "provider_cost_usd": 0.0,
+    "required_content_cases": 15,
+    "required_content_denominator": 15,
+    "required_content_rate": 1.0,
+    "schema_valid_cases": 20,
+    "simulated_provider_call_units": 20
+  },
+  "prompt_hashes": {
+    "logo": [
+      "030ac068613cfa64074f7baf5f5775a006516cb192294c21e0132aabea47df85",
+      "5c9f9ca6fc698aea5e3fdcd862c998386bc38e03aa6d6a62193a7d171004f3c2",
+      "6c37eb3c5ce1e468c6f5fed563654b97ecbb0f5eddba5513e51034908c29bad1",
+      "6c8b225847b9d2efbac19068f8abde16bfb4a7a2f87e2724d267d1740332bb74",
+      "8b4e04bb7cd4360bc61dfb602ceef5561a0ea32b77574eb954e857c1a7098efe"
+    ],
+    "marketing": [
+      "05629c715bdd0157c514d65053ba1889983239a336ea0bb344164781d796d2a2",
+      "27c34746feda8acc65484b4dac8b22cc357aa1dbd11d5019b0b32f7e1e1f05a4",
+      "79718063658aac306159a3e5a02ed28f23466b08ba5fcba268625f3a4deff301",
+      "8401f6304ecda235d6a95410d675ae8fd04911328d3b978ae45a5a27e767a8db",
+      "a5ac9f11c76bf0ef731efb8e27492ac8aa305a71590d308bcd67038f8a39c7e1"
+    ],
+    "social": [
+      "020b9629c3df50a375f3e77bfcae80943b10fc86dcd6f42fa99ae40be0aa6254",
+      "314a4495a2871319bc2ee060d377eba1efa7157b3003119e4737b0dd151b57f6",
+      "5e9b3921199cbe101c8ba2139208af2021b801e4df412573ca9826483fd5c0df",
+      "8491ad8287d78db7a8a5cecc857a67836433bdea8bb6ae857b12f2ffa7a4b570",
+      "a60ed204a1a7a523551b8bae2deac48ed7682f40478a8666bfe1d9976f7227e6"
+    ],
+    "ui": [
+      "17722af386310dfc3fdb6286571417e9a1b899bbb4b31cafc1cceb3b4b86b1a5",
+      "1ed9c4fb1bc7da1e772a69532208e14f79d78b6fd36ccec14ca0f28d06023dda",
+      "3287efdcd86cdbbc115055fe66478ec4758c752bcf2e0e07d9ef895dca468c56",
+      "51ea35c68c2630997bfc617fa9b703935c0572659991466ccd21385f732fe9e4",
+      "b0813959451ba610bd065547a9623a160d3f3b3e1e8cd6dff26bb7ae572153c4"
+    ]
+  },
+  "prompt_set_version": "design-generation-prompts-v1",
+  "prompt_versions": {
+    "logo": "logo-semantic-brief-v1",
+    "marketing": "marketing-semantic-brief-v1",
+    "social": "marketing-semantic-brief-v1",
+    "ui": "ui-semantic-spec-v1"
+  },
+  "schema_version": 1,
+  "scorecard_version": "ai-eval-scorecard-v1"
+}

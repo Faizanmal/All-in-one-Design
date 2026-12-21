@@ -93,4 +93,54 @@ describe('feature workspaces', () => {
     await screen.findByText('Saved successfully.');
     expect(api.post).toHaveBeenCalledWith('/v1/smart-tools/resize-presets/', { started_at: new Date('2026-11-14T10:30').toISOString() }, undefined);
   });
+
+  it('shows a copyable expiring client review link after invitation succeeds', async () => {
+    const agencyConfig: WorkspaceConfig = {
+      title: 'Agency', description: 'Client handoffs', resources: [{
+        label: 'Clients', endpoint: '/v1/whitelabel/agencies/agency-1/clients/',
+        actions: [{ label: 'Generate portal link', path: 'generate_portal_link/', detail: true }],
+      }],
+    };
+    vi.mocked(api.get).mockResolvedValue({ data: [{ id: 'client-1', name: 'Acme' }] });
+    vi.mocked(api.post).mockResolvedValue({ data: {
+      token: 'private-bearer-token', portal_url: '/client-portal/private-bearer-token',
+      expires_at: '2026-12-07T12:00:00Z',
+    } });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    render(<FeatureWorkspace config={agencyConfig} />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate portal link' }));
+    const link = await screen.findByRole('link', { name: 'Open client portal' });
+    expect(link).toHaveAttribute('href', '/client-portal/private-bearer-token');
+    expect(screen.getByText(/Expires/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy review link' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/client-portal/private-bearer-token`));
+    expect(await screen.findByRole('status')).toHaveTextContent('Invitation link copied.');
+  });
+
+  it('saves a client portal project allowlist as a multi-value field', async () => {
+    const portals: WorkspaceConfig = { title: 'Agency', description: 'Portal scope', resources: [{
+      label: 'Client portal settings', endpoint: '/v1/portals/', fields: ['client_name', 'visible_projects'],
+      references: { visible_projects: '/v1/projects/my_projects/' },
+    }] };
+    vi.mocked(api.get).mockImplementation(async url => {
+      if (url === '/v1/portals/') return { data: [{ id: 'portal-1', client_name: 'Acme', visible_projects: [2] }] };
+      if (url === '/v1/portals/portal-1/') return { data: { id: 'portal-1', client_name: 'Acme', visible_projects: [2] } };
+      if (url === '/v1/projects/my_projects/') return { data: [{ id: 2, name: 'Campaign A' }, { id: 3, name: 'Campaign B' }] };
+      return { data: [] };
+    });
+    vi.mocked(api.options).mockImplementation(async url => {
+      const field = { visible_projects: { type: 'field', label: 'Shared projects' } };
+      return { data: { actions: url.endsWith('portal-1/') ? { PATCH: field } : { POST: field } } };
+    });
+    vi.mocked(api.patch).mockResolvedValue({ data: { id: 'portal-1' } });
+    render(<FeatureWorkspace config={portals} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    const select = await screen.findByLabelText('Shared projects') as HTMLSelectElement;
+    Array.from(select.options).forEach(option => { option.selected = ['2', '3'].includes(option.value); });
+    fireEvent.change(select);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith('/v1/portals/portal-1/', { visible_projects: ['2', '3'] }, undefined));
+  });
 });

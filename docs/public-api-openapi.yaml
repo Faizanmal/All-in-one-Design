@@ -1,0 +1,140 @@
+openapi: 3.0.3
+info:
+  title: All-in-one-Design Public Plugin API
+  version: 1.0.0
+  description: >-
+    Stable consumer contract for plugin discovery and authenticated installation
+    operations. Plugin code execution and event execution intentionally return
+    plugin_runtime_unavailable (501) until an isolated runtime and persisted
+    user consent are implemented. This subset supplements /api/schema/.
+servers:
+  - url: https://{host}/api/v1/plugins
+    variables:
+      host:
+        default: api.example.com
+security:
+  - bearerAuth: []
+paths:
+  /plugins/:
+    get:
+      operationId: listPlugins
+      summary: List published plugins and the caller's own plugins
+      security: []
+      responses:
+        '200':
+          description: Paginated plugin collection (page size follows API settings)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [count, results]
+                properties:
+                  count: {type: integer}
+                  next: {type: string, format: uri, nullable: true}
+                  previous: {type: string, format: uri, nullable: true}
+                  results:
+                    type: array
+                    items: {$ref: '#/components/schemas/Plugin'}
+    post:
+      operationId: createPluginDraft
+      summary: Create a plugin draft for the authenticated developer
+      responses:
+        '201':
+          description: Created draft (developer is assigned by the server)
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Plugin'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /installations/{installationId}/execute/:
+    parameters:
+      - {$ref: '#/components/parameters/InstallationId'}
+    post:
+      operationId: executePlugin
+      summary: Plugin execution boundary (currently unavailable)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                function: {type: string, pattern: '^[A-Za-z][A-Za-z0-9_]{0,63}$', default: main}
+                args: {type: object, additionalProperties: true}
+                project_id: {type: integer, nullable: true}
+                element_ids: {type: array, maxItems: 500, items: {type: string}}
+      responses:
+        '400': {$ref: '#/components/responses/InvalidIntent'}
+        '404': {description: Installation is not owned by this account}
+        '501':
+          description: Runtime is unavailable; no plugin code was executed
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Unavailable'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+  /installations/{installationId}/trigger-event/:
+    parameters:
+      - {$ref: '#/components/parameters/InstallationId'}
+    post:
+      operationId: triggerPluginEvent
+      summary: Plugin event boundary (currently unavailable)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [event]
+              additionalProperties: false
+              properties:
+                event:
+                  type: string
+                  enum: [project.open, project.save, element.select, element.create, element.update, element.delete, export.start, export.complete, ai.generate, canvas.click, shortcut]
+                data: {type: object, additionalProperties: true}
+      responses:
+        '400': {$ref: '#/components/responses/InvalidIntent'}
+        '404': {description: Installation is not owned by this account}
+        '501':
+          description: Runtime is unavailable; no handler was invoked
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Unavailable'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    InstallationId:
+      name: installationId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+  responses:
+    Unauthorized: {description: Missing or invalid authentication}
+    InvalidIntent:
+      description: Invalid or scope-escalating plugin intent
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties: {error: {type: string}}
+  schemas:
+    Plugin:
+      type: object
+      required: [id, name, slug, current_version, status, permissions]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        slug: {type: string}
+        current_version: {type: string}
+        status: {type: string}
+        permissions: {type: array, items: {type: string}}
+    Unavailable:
+      type: object
+      required: [error, code]
+      properties:
+        error: {type: string}
+        code: {type: string, enum: [plugin_runtime_unavailable]}

@@ -31,7 +31,7 @@ urlpatterns = [
     path('', include(installations_router.urls)),
     
     # Plugin runtime execution
-    path('installations/<int:installation_id>/execute/', execute_plugin, name='plugin-execute'),
-    path('installations/<int:installation_id>/trigger-event/', trigger_plugin_event, name='plugin-trigger-event'),
-    path('installations/<int:installation_id>/capabilities/', get_plugin_capabilities, name='plugin-capabilities'),
+    path('installations/<uuid:installation_id>/execute/', execute_plugin, name='plugin-execute'),
+    path('installations/<uuid:installation_id>/trigger-event/', trigger_plugin_event, name='plugin-trigger-event'),
+    path('installations/<uuid:installation_id>/capabilities/', get_plugin_capabilities, name='plugin-capabilities'),
 ]

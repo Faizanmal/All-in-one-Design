@@ -255,28 +255,11 @@ def track_usage(activity_type: str):
             # Only track successful operations
             if hasattr(response, 'status_code') and 200 <= response.status_code < 300:
                 try:
-                    from analytics.models import UserActivity
-                    UserActivity.objects.create(
-                        user=request.user,
-                        activity_type=activity_type,
-                        ip_address=_get_client_ip(request),
-                        user_agent=request.META.get('HTTP_USER_AGENT', ''),
-                        metadata={
-                            'path': request.path,
-                            'method': request.method,
-                        }
-                    )
-                except Exception as e:
-                    logger.warning(f"Failed to track usage: {e}")
+                    from analytics.tracking import record_product_event
+                    record_product_event(request.user, activity_type, {})
+                except Exception:
+                    logger.warning("Optional usage event was not recorded")
             
             return response
         return wrapper
     return decorator
-
-
-def _get_client_ip(request):
-    """Extract client IP from request."""
-    x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-    if x_forwarded_for:
-        return x_forwarded_for.split(',')[0].strip()
-    return request.META.get('REMOTE_ADDR')

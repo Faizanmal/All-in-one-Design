@@ -36,7 +36,8 @@ class TeamSerializer(serializers.ModelSerializer):
 class TeamCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = Team
-        fields = ['name', 'slug', 'description', 'max_members']
+        fields = ['id', 'name', 'slug', 'description', 'max_members']
+        read_only_fields = ['id']
 
 
 class TeamInvitationSerializer(serializers.ModelSerializer):

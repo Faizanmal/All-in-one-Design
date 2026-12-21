@@ -5,11 +5,13 @@ from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
+from rest_framework.exceptions import NotFound, PermissionDenied
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.contrib.auth.models import User
 
 from .models import Project
+from .object_access import can as project_can, filter_visible_projects
 from .collaboration_models import (
     CollaborationSession,
     CanvasEdit,
@@ -39,7 +41,7 @@ class CollaborationSessionViewSet(viewsets.ReadOnlyModelViewSet):
     
     def get_queryset(self):
         return CollaborationSession.objects.filter(
-            project__user=self.request.user
+            project__in=filter_visible_projects(Project.objects.all(), self.request.user)
         ).select_related('user', 'project')
     
     @action(detail=False, methods=['get'])
@@ -52,6 +54,8 @@ class CollaborationSessionViewSet(viewsets.ReadOnlyModelViewSet):
                 status=status.HTTP_400_BAD_REQUEST
             )
         
+        if not filter_visible_projects(Project.objects.filter(pk=project_id), request.user).exists():
+            return Response({'error': 'Not found', 'code': 'project_not_found'}, status=status.HTTP_404_NOT_FOUND)
         sessions = CollaborationSession.objects.filter(
             project_id=project_id,
             is_active=True
@@ -76,10 +80,7 @@ class CanvasEditViewSet(viewsets.ReadOnlyModelViewSet):
         if project_id:
             queryset = queryset.filter(project_id=project_id)
         
-        # Filter by user's projects
-        queryset = queryset.filter(
-            project__user=self.request.user
-        )
+        queryset = queryset.filter(project__in=filter_visible_projects(Project.objects.all(), self.request.user))
         
         return queryset.order_by('-created_at')
     
@@ -117,12 +118,7 @@ class CommentViewSet(viewsets.ModelViewSet):
         if project_id:
             queryset = queryset.filter(project_id=project_id)
         
-        # Filter by user's projects or projects they collaborate on
-        queryset = queryset.filter(
-            project__user=self.request.user
-        ) | queryset.filter(
-            project__collaborators=self.request.user
-        )
+        queryset = queryset.filter(project__in=filter_visible_projects(Project.objects.all(), self.request.user))
         
         # Filter by resolution status
         is_resolved = self.request.query_params.get('is_resolved')
@@ -132,6 +128,13 @@ class CommentViewSet(viewsets.ModelViewSet):
         return queryset.distinct().order_by('-created_at')
     
     def perform_create(self, serializer):
+        project = serializer.validated_data['project']
+        if not project_can(self.request.user, project, 'comment'):
+            from .object_access import decide
+            decision = decide(self.request.user, project, 'comment')
+            if decision.role == 'none':
+                raise NotFound('Not found')
+            raise PermissionDenied({'code': 'permission_denied', 'message': decision.message})
         serializer.save(user=self.request.user)
         
         # Send notifications to mentioned users
@@ -145,6 +148,19 @@ class CommentViewSet(viewsets.ModelViewSet):
                     message=f'in a comment on {comment.project.name}',
                     link=f'/projects/{comment.project.id}'
                 )
+
+    def perform_update(self, serializer):
+        comment = serializer.instance
+        if comment.user_id != self.request.user.id:
+            raise PermissionDenied({'code': 'comment_owner_required'})
+        if not project_can(self.request.user, comment.project, 'comment'):
+            raise PermissionDenied({'code': 'permission_denied'})
+        serializer.save()
+
+    def perform_destroy(self, instance):
+        if instance.user_id != self.request.user.id or not project_can(self.request.user, instance.project, 'comment'):
+            raise PermissionDenied({'code': 'comment_owner_required'})
+        instance.delete()
     
     @action(detail=True, methods=['post'])
     def resolve(self, request, pk=None):
@@ -154,6 +170,12 @@ class CommentViewSet(viewsets.ModelViewSet):
         
         if serializer.is_valid():
             is_resolved = serializer.validated_data['is_resolved']
+            if not project_can(request.user, comment.project, 'edit'):
+                from .object_access import decide
+                decision = decide(request.user, comment.project, 'edit')
+                if decision.role == 'none':
+                    raise NotFound('Not found')
+                raise PermissionDenied({'code': 'permission_denied', 'message': decision.message})
             comment.is_resolved = is_resolved
             
             if is_resolved:
@@ -206,15 +228,18 @@ class ReviewViewSet(viewsets.ModelViewSet):
             queryset = queryset.filter(project_id=project_id)
         
         # Filter by reviews user requested or was asked to give
-        queryset = queryset.filter(
+        queryset = queryset.filter(project__in=filter_visible_projects(Project.objects.all(), self.request.user)).filter(
             requested_by=self.request.user
         ) | queryset.filter(
             reviewer=self.request.user
-        )
+        ).filter(project__in=filter_visible_projects(Project.objects.all(), self.request.user))
         
         return queryset.distinct().order_by('-created_at')
     
     def perform_create(self, serializer):
+        project = serializer.validated_data['project']
+        if not project_can(self.request.user, project, 'view'):
+            raise NotFound('Not found')
         serializer.save(reviewer=self.request.user)
     
     @action(detail=False, methods=['post'])
@@ -227,7 +252,9 @@ class ReviewViewSet(viewsets.ModelViewSet):
             reviewer_id = serializer.validated_data['reviewer_id']
             message = serializer.validated_data.get('message', '')
             
-            project = get_object_or_404(Project, id=project_id, user=request.user)
+            project = get_object_or_404(filter_visible_projects(Project.objects.all(), request.user), id=project_id)
+            if not project_can(request.user, project, 'edit'):
+                raise PermissionDenied({'code': 'permission_denied', 'message': 'Editing role required.'})
             reviewer = get_object_or_404(User, id=reviewer_id)
             
             # Create review request
@@ -290,7 +317,7 @@ class ReviewViewSet(viewsets.ModelViewSet):
         reviews = Review.objects.filter(
             reviewer=request.user,
             status='pending'
-        ).select_related('project', 'requested_by')
+        ).filter(project__in=filter_visible_projects(Project.objects.all(), request.user)).select_related('project', 'requested_by')
         
         serializer = self.get_serializer(reviews, many=True)
         return Response(serializer.data)
@@ -314,6 +341,12 @@ class DesignFeedbackViewSet(viewsets.ModelViewSet):
         queryset = queryset.filter(project__user=self.request.user)
         
         return queryset.order_by('-created_at')
+
+    def perform_create(self, serializer):
+        project = serializer.validated_data['project']
+        if not project_can(self.request.user, project, 'edit'):
+            raise PermissionDenied({'code': 'permission_denied', 'message': 'Editing role required.'})
+        serializer.save(user=self.request.user)
     
     @action(detail=True, methods=['post'])
     def rate(self, request, pk=None):

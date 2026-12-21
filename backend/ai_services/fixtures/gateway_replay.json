@@ -1,0 +1,31 @@
+{
+  "contract_version": "1.0.0",
+  "cases": [
+    {
+      "name": "safe_no_dispatch_retry_then_success",
+      "events": ["safe_unavailable", "success"],
+      "expected_attempts": 2,
+      "expected_provider": "Groq",
+      "expected_result": {"components": []}
+    },
+    {
+      "name": "safe_no_dispatch_fallback_to_same_contract",
+      "events": ["safe_unavailable", "safe_unavailable", "success"],
+      "expected_attempts": 3,
+      "expected_provider": "OpenAI",
+      "expected_result": {"components": [{"type": "text", "text": "editable"}]}
+    },
+    {
+      "name": "ambiguous_timeout_never_replayed_or_fallback",
+      "events": ["ambiguous_timeout", "success"],
+      "expected_attempts": 1,
+      "expected_code": "provider_outcome_unknown"
+    },
+    {
+      "name": "malformed_payload_is_not_retried",
+      "events": ["malformed"],
+      "expected_attempts": 1,
+      "expected_code": "provider_outcome_unknown"
+    }
+  ]
+}

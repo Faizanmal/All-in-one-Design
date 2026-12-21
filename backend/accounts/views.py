@@ -6,6 +6,7 @@ from django.contrib.auth.models import User
 from django.core.mail import send_mail
 from django.conf import settings
 from django.utils import timezone
+from django.db import transaction
 from rest_framework_simplejwt.tokens import RefreshToken
 from .models import (
     UserProfile, UserPreferences, EmailVerificationToken,
@@ -291,12 +292,17 @@ def user_preferences(request):
     prefs, _ = UserPreferences.objects.get_or_create(user=request.user)
     
     if request.method == 'PATCH':
-        serializer = UserPreferencesSerializer(prefs, data=request.data, partial=True)
-        if serializer.is_valid():
-            serializer.save()
-            AuditLog.log(request.user, 'settings_change', 'preferences', request.user.id, request=request)
-            return Response(serializer.data)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        with transaction.atomic():
+            prefs = UserPreferences.objects.select_for_update().get(user=request.user)
+            serializer = UserPreferencesSerializer(prefs, data=request.data, partial=True)
+            if serializer.is_valid():
+                updated = serializer.save()
+                if updated.product_analytics_opt_out:
+                    from analytics.privacy import purge_product_analytics
+                    purge_product_analytics(request.user)
+                AuditLog.log(request.user, 'settings_change', 'preferences', request.user.id, request=request)
+                return Response(serializer.data)
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
     
     serializer = UserPreferencesSerializer(prefs)
     return Response(serializer.data)

@@ -1,0 +1,7 @@
+{
+  "files": [
+    { "id": "f-1", "name": "Editable artwork" },
+    { "id": "f-2", "name": "Palette" }
+  ],
+  "nextPageToken": "page-2"
+}

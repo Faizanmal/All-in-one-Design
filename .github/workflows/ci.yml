@@ -11,6 +11,18 @@ on:
         description: Deploy the tested commit to the configured production API host
         type: boolean
         default: false
+      deploy_staging:
+        description: Deploy the tested commit to the configured staging API host
+        type: boolean
+        default: false
+      staging_rollback_drill:
+        description: Deploy to staging, then roll back to the previous release and verify health
+        type: boolean
+        default: false
+      run_staging_load_probe:
+        description: Run read-only staged API load profiles after staging deployment
+        type: boolean
+        default: false
 
 env:
   PYTHON_VERSION: '3.11'
@@ -49,6 +61,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -63,6 +77,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install pytest pytest-django pytest-cov flake8
+
+      - name: Run offline AI evaluation regression gate
+        working-directory: ./backend
+        env:
+          TESTING: 'True'
+          SECRET_KEY: ci-only-ai-eval-secret
+          DJANGO_SETTINGS_MODULE: backend.settings_test
+        run: python -m ai_services.eval_harness
 
       - name: Run linting
         working-directory: ./backend
@@ -91,6 +113,18 @@ jobs:
           python manage.py makemigrations --check --dry-run
           python manage.py migrate --noinput
 
+      - name: Verify release rollback compatibility
+        working-directory: ./backend
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BASE_SHA: ${{ github.event.before }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          base_sha="$PR_BASE_SHA"
+          if [[ -z "$base_sha" || "$base_sha" =~ ^0+$ ]]; then base_sha="$PUSH_BASE_SHA"; fi
+          if [[ -z "$base_sha" || "$base_sha" =~ ^0+$ ]]; then base_sha="$(git rev-parse "$RELEASE_SHA^1")"; fi
+          python ../scripts/check_rollback_compatible_migrations.py --base "$base_sha" --head "$RELEASE_SHA"
+
       - name: Run tests
         working-directory: ./backend
         env:
@@ -107,9 +141,23 @@ jobs:
           REDIS_HOST: localhost
           REDIS_PORT: '6379'
         run: |
-          pytest --cov=. --cov-report=xml --cov-report=term-missing -v --create-db
+          # pytest exits non-zero when it collects no tests; retain the JUnit
+          # report so CI artifacts prove collection and behavior results.
+          mkdir -p test-results
+          pytest --cov=. --cov-report=xml:coverage.xml --cov-report=term-missing -v --create-db --junitxml=test-results/backend.xml
 
-      - name: Upload coverage
+      - name: Upload backend test and coverage evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-evidence
+          path: |
+            backend/coverage.xml
+            backend/test-results/backend.xml
+          if-no-files-found: error
+
+      - name: Upload coverage to Codecov
+        if: success()
         uses: codecov/codecov-action@v4
         with:
           files: ./backend/coverage.xml
@@ -145,7 +193,31 @@ jobs:
 
       - name: Run frontend tests
         working-directory: ./frontend
-        run: npm test
+        run: |
+          mkdir -p artifacts/test-results
+          npm test -- --reporter=default --reporter=json --outputFile=artifacts/test-results/frontend.json
+
+      - name: Upload frontend test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-test-evidence
+          path: frontend/artifacts/test-results/frontend.json
+          if-no-files-found: error
+
+      - name: Enforce representative design performance budgets
+        working-directory: ./frontend
+        run: |
+          npm run test:performance
+          npm run performance:dashboard
+
+      - name: Upload performance dashboard report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-performance-dashboard
+          path: frontend/artifacts/performance/latest.json
+          if-no-files-found: error
 
       - name: Build
         working-directory: ./frontend
@@ -154,7 +226,48 @@ jobs:
           NEXT_PUBLIC_WS_URL: ws://localhost:8000/ws
         run: npm run build
 
-  # Security Scan
+  browser-e2e:
+    name: Browser E2E and visual diffs
+    runs-on: windows-latest
+    timeout-minutes: 20
+    needs: [frontend-test]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: ./frontend
+        run: npm ci
+
+      - name: Install pinned Playwright Chromium
+        working-directory: ./frontend
+        run: npx playwright install chromium
+
+      - name: Run browser release suite
+        working-directory: ./frontend
+        env:
+          CI: 'true'
+          NEXT_TELEMETRY_DISABLED: '1'
+        run: npm run test:e2e:browser
+
+      - name: Upload browser screenshots, traces and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-e2e-release-evidence
+          path: |
+            frontend/playwright-report/
+            frontend/test-results/
+          if-no-files-found: error
+
+  # Security Scan + deploy/header/secret configuration gates
   security-scan:
     name: Security Scan
     runs-on: ubuntu-latest
@@ -162,7 +275,44 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Run Trivy vulnerability scanner
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: 'pip'
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend + security tools
+        working-directory: ./backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install bandit pip-audit pytest pytest-django
+
+      - name: Django check --deploy (prod-like) + bandit
+        working-directory: ./backend
+        env:
+          DEBUG: 'False'
+          FORCE_HTTPS: 'True'
+          SECRET_KEY: ci-only-prod-check-secret-key-replace-in-real-deploy-32b
+          ALLOWED_HOSTS: localhost,127.0.0.1,testserver,example.com
+          CSRF_TRUSTED_ORIGINS: https://example.com
+          CORS_ALLOWED_ORIGINS: https://example.com
+          DJANGO_SETTINGS_MODULE: backend.settings_prod
+        run: |
+          python scripts/run_security_config_checks.py
+
+      - name: Security configuration behavior tests
+        working-directory: ./backend
+        env:
+          TESTING: 'True'
+          SECRET_KEY: test-secret-key-for-ci
+          DEBUG: 'True'
+          DJANGO_SETTINGS_MODULE: backend.settings_test
+        run: |
+          pytest tests/test_security_configuration.py -q --tb=short
+
+      - name: Run Trivy vulnerability scanner (advisory)
         uses: aquasecurity/trivy-action@master
         with:
           scan-type: 'fs'
@@ -170,19 +320,35 @@ jobs:
           severity: 'CRITICAL,HIGH'
           exit-code: '0'
 
-      - name: Python security check
+      - name: pip-audit advisory report
         working-directory: ./backend
         run: |
-          pip install safety bandit
-          safety check -r requirements.txt || true
-          bandit -r . -x ./tests -ll || true
+          pip-audit -r requirements.txt || true
+
+  release-policy:
+    name: Release and rollback behavior tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install workflow parser
+        run: python -m pip install pyyaml
+      - name: Test migration policy, release gates, and staging rollback
+        run: python scripts/test_release_pipeline.py
+      - name: Test load report and SLO failure behavior
+        run: python scripts/test_load_reliability.py
 
   # Build Docker Images
   build:
     name: Build Docker Images
     runs-on: ubuntu-latest
-    needs: [backend-test, frontend-test]
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    needs: [backend-test, frontend-test, browser-e2e, security-scan, release-policy]
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
 
     steps:
       - uses: actions/checkout@v4
@@ -220,10 +386,35 @@ jobs:
           cache-to: type=gha,mode=max
 
   # Deploy to Production
+  release-dispatch-policy:
+    name: Validate deployment request
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    steps:
+      - name: Reject ambiguous release actions
+        env:
+          DEPLOY_API: ${{ inputs.deploy_api }}
+          DEPLOY_STAGING: ${{ inputs.deploy_staging }}
+          STAGING_ROLLBACK_DRILL: ${{ inputs.staging_rollback_drill }}
+          STAGING_LOAD_PROBE: ${{ inputs.run_staging_load_probe }}
+        run: |
+          if [[ "$DEPLOY_API" == "true" && "$DEPLOY_STAGING" == "true" ]]; then
+            echo "Choose either staging or production for one dispatch." >&2
+            exit 1
+          fi
+          if [[ "$STAGING_ROLLBACK_DRILL" == "true" && "$DEPLOY_STAGING" != "true" ]]; then
+            echo "A rollback drill requires deploy_staging=true." >&2
+            exit 1
+          fi
+          if [[ "$STAGING_LOAD_PROBE" == "true" && "$DEPLOY_STAGING" != "true" ]]; then
+            echo "A staging load probe requires deploy_staging=true." >&2
+            exit 1
+          fi
+
   deploy:
     name: Deploy to Production
     runs-on: ubuntu-latest
-    needs: [backend-test, frontend-test]
+    needs: [backend-test, frontend-test, browser-e2e, security-scan, release-policy, build, release-dispatch-policy]
     if: github.event_name == 'workflow_dispatch' && inputs.deploy_api && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
     environment: production
     concurrency:
@@ -239,4 +430,77 @@ jobs:
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_ENVIRONMENT: production
+          DEPLOY_FORCE_ROLLBACK: 'false'
         run: bash scripts/ci-deploy-api.sh
+
+  deploy-staging:
+    name: Deploy and verify staging
+    runs-on: ubuntu-latest
+    needs: [backend-test, frontend-test, browser-e2e, security-scan, release-policy, build, release-dispatch-policy]
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_staging && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+    environment: staging
+    concurrency:
+      group: staging-api
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy tested release to staging (optional forced rollback drill)
+        env:
+          DEPLOY_HOST: ${{ vars.STAGING_DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.STAGING_DEPLOY_USER }}
+          DEPLOY_PATH: ${{ vars.STAGING_DEPLOY_PATH }}
+          DEPLOY_SSH_KEY: ${{ secrets.STAGING_DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.STAGING_DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_ENVIRONMENT: staging
+          DEPLOY_FORCE_ROLLBACK: ${{ inputs.staging_rollback_drill }}
+        run: bash scripts/ci-deploy-api.sh
+
+  staging-load-probe:
+    name: Read-only staging load profile (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    needs: [deploy-staging]
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_staging && inputs.run_staging_load_probe
+    environment: staging
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: baseline
+            concurrency: 1
+            duration: 60
+            max_requests: 10000
+          - name: normal
+            concurrency: 10
+            duration: 120
+            max_requests: 30000
+          - name: burst
+            concurrency: 50
+            duration: 300
+            max_requests: 75000
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Run read-only health and readiness load
+        env:
+          LOAD_BASE_URL: ${{ vars.STAGING_API_BASE_URL }}
+        run: |
+          if [[ "$LOAD_BASE_URL" != https://* ]]; then
+            echo "STAGING_API_BASE_URL must be configured as an https URL." >&2
+            exit 2
+          fi
+          python scripts/load_reliability.py \
+            --duration '${{ matrix.duration }}' \
+            --concurrency '${{ matrix.concurrency }}' \
+            --max-requests '${{ matrix.max_requests }}' \
+            --output "artifacts/load/${{ matrix.name }}.json"
+      - name: Upload load report, including failed SLO evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-load-${{ matrix.name }}
+          path: artifacts/load/${{ matrix.name }}.json
+          if-no-files-found: warn

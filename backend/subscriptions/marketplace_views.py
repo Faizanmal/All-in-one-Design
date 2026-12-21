@@ -86,7 +86,7 @@ class MarketplaceTemplateViewSet(viewsets.ModelViewSet):
             counter += 1
         
         serializer.save(creator=self.request.user, slug=slug)
-    
+
     def retrieve(self, request, *args, **kwargs):
         instance = self.get_object()
         # Increment view count

@@ -23,10 +23,10 @@ class UserRegistrationTests(APITestCase):
         response = self.client.post(self.register_url, self.valid_payload)
         
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        self.assertIn('token', response.data)
-        self.assertIn('user_id', response.data)
-        self.assertEqual(response.data['username'], 'testuser')
-        self.assertEqual(response.data['email'], 'test@example.com')
+        self.assertTrue(response.data['tokens']['access'])
+        self.assertTrue(response.data['tokens']['refresh'])
+        self.assertEqual(response.data['user']['username'], 'testuser')
+        self.assertEqual(response.data['user']['email'], 'test@example.com')
         
         # Verify user was created in database
         self.assertTrue(User.objects.filter(username='testuser').exists())
@@ -40,7 +40,7 @@ class UserRegistrationTests(APITestCase):
         response = self.client.post(self.register_url, payload)
         
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('error', response.data)
+        self.assertIn('username', response.data)
     
     def test_register_missing_email(self):
         """Test registration fails without email."""
@@ -70,7 +70,7 @@ class UserRegistrationTests(APITestCase):
         response = self.client.post(self.register_url, self.valid_payload)
         
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('Username already exists', response.data['error'])
+        self.assertIn('already exists', str(response.data['username']))
     
     def test_register_duplicate_email(self):
         """Test registration fails with duplicate email."""
@@ -80,7 +80,7 @@ class UserRegistrationTests(APITestCase):
         response = self.client.post(self.register_url, self.valid_payload)
         
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertIn('Email already exists', response.data['error'])
+        self.assertIn('already registered', str(response.data['email']))
     
     def test_register_weak_password(self):
         """Test registration fails with weak password."""
@@ -114,8 +114,8 @@ class UserLoginTests(APITestCase):
         response = self.client.post(self.login_url, payload)
         
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertIn('token', response.data)
-        self.assertEqual(response.data['user_id'], self.user.id)
+        self.assertTrue(response.data['tokens']['access'])
+        self.assertEqual(response.data['user']['id'], self.user.id)
     
     def test_login_wrong_password(self):
         """Test login fails with wrong password."""

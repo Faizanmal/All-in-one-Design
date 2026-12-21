@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1" width="1920" height="1080" viewBox="0 0 1920 1080" xml:space="preserve"><metadata id="editable-text-style-schema">{"schema_version":1,"text_styles":[{"schema_version":1,"font_family":"Arial","font_size_px":42,"font_weight":"normal","font_style":"normal","text_align":"left","line_height":1.16,"letter_spacing":0,"direction":"ltr","underline":false,"linethrough":false,"overline":false}]}</metadata>
+<desc>Created with Fabric.js 7.2.0</desc>
+<defs>
+</defs>
+<rect x="0" y="0" width="100%" height="100%" fill="#FFFFFF"></rect>
+<g transform="matrix(1 0 0 1 186.8584 124.23)" style=""  >
+		<text xml:space="preserve" font-family="Arial" font-size="42" font-style="normal" font-weight="normal" style="stroke: none; stroke-width: 1; stroke-dasharray: none; stroke-linecap: butt; stroke-dashoffset: 0; stroke-linejoin: miter; stroke-miterlimit: 4; fill: rgb(0,0,0); fill-rule: nonzero; opacity: 1; text-decoration-thickness: 6.6667%; white-space: pre;" ><tspan x="-86.3584" y="13.1939" >New Text</tspan></text>
+</g>
+</svg>

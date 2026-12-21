@@ -1,11 +1,13 @@
 """
 Enhanced template management with marketplace features
 """
+import copy
+
 from rest_framework import viewsets, status, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
-from django.db.models import Q, Count
+from django.db.models import Q, Count, F
 from django.shortcuts import get_object_or_404
 
 from .models import DesignTemplate as Template, Project
@@ -143,22 +145,26 @@ class TemplateViewSet(viewsets.ModelViewSet):
     def use(self, request, pk=None):
         """Create a new project from this template"""
         template = self.get_object()
-        
-        # Increment use count
-        template.use_count += 1
-        template.save(update_fields=['use_count'])
+        name = request.data.get('name', f"{template.name} - Copy")
+        project_type = request.data.get('project_type', 'graphic')
+        if not isinstance(name, str) or not name.strip() or project_type not in dict(Project.PROJECT_TYPES):
+            return Response({'error': 'A project name and valid project_type are required', 'code': 'invalid_template_clone'}, status=status.HTTP_400_BAD_REQUEST)
         
         # Create project from template
         project = Project.objects.create(
             user=request.user,
-            name=request.data.get('name', f"{template.name} - Copy"),
+            name=name.strip(),
             description=request.data.get('description', template.description),
-            project_type=request.data.get('project_type', 'graphic'),
-            canvas_width=template.width,
-            canvas_height=template.height,
-            design_data=template.design_data.copy() if template.design_data else {},
-            color_palette=template.color_palette.copy() if template.color_palette else []
+            project_type=project_type,
+            canvas_width=template.canvas_width,
+            canvas_height=template.canvas_height,
+            canvas_background=template.canvas_background,
+            design_data=copy.deepcopy(template.design_data) if template.design_data else {},
+            color_palette=copy.deepcopy(template.color_palette) if template.color_palette else [],
+            suggested_fonts=copy.deepcopy(template.suggested_fonts) if template.suggested_fonts else [],
         )
+
+        Template.objects.filter(pk=template.pk).update(use_count=F('use_count') + 1)
         
         return Response({
             'status': 'success',
@@ -181,11 +187,13 @@ class TemplateViewSet(viewsets.ModelViewSet):
                 name=serializer.validated_data.get('name', f"{project.name} Template"),
                 description=serializer.validated_data.get('description', project.description),
                 category=serializer.validated_data.get('category', 'social_media'),
-                design_data=project.design_data.copy() if project.design_data else {},
-                width=project.canvas_width,
-                height=project.canvas_height,
+                design_data=copy.deepcopy(project.design_data) if project.design_data else {},
+                canvas_width=project.canvas_width,
+                canvas_height=project.canvas_height,
+                canvas_background=project.canvas_background,
                 tags=serializer.validated_data.get('tags', []),
-                color_palette=project.color_palette.copy() if project.color_palette else [],
+                color_palette=copy.deepcopy(project.color_palette) if project.color_palette else [],
+                suggested_fonts=copy.deepcopy(project.suggested_fonts) if project.suggested_fonts else [],
                 is_premium=serializer.validated_data.get('is_premium', False),
                 is_public=serializer.validated_data.get('is_public', False),
                 created_by=request.user
@@ -208,11 +216,13 @@ class TemplateViewSet(viewsets.ModelViewSet):
             name=f"{template.name} (Copy)",
             description=template.description,
             category=template.category,
-            design_data=template.design_data.copy() if template.design_data else {},
-            width=template.width,
-            height=template.height,
-            tags=template.tags.copy() if template.tags else [],
-            color_palette=template.color_palette.copy() if template.color_palette else [],
+            design_data=copy.deepcopy(template.design_data) if template.design_data else {},
+            canvas_width=template.canvas_width,
+            canvas_height=template.canvas_height,
+            tags=copy.deepcopy(template.tags) if template.tags else [],
+            color_palette=copy.deepcopy(template.color_palette) if template.color_palette else [],
+            suggested_fonts=copy.deepcopy(template.suggested_fonts) if template.suggested_fonts else [],
+            canvas_background=template.canvas_background,
             is_premium=False,
             is_public=False,
             created_by=request.user

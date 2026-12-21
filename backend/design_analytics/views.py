@@ -107,7 +107,7 @@ class UsageEventViewSet(viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated]
     
     def get_queryset(self):
-        queryset = UsageEvent.objects.all()
+        queryset = UsageEvent.objects.filter(user=self.request.user)
         
         ds_id = self.request.query_params.get('design_system')
         if ds_id:
@@ -122,6 +122,19 @@ class UsageEventViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(user=self.request.user)
 
+    def create(self, request, *args, **kwargs):
+        from analytics.privacy import run_with_product_analytics_consent
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        saved = {}
+
+        def write_event():
+            saved['data'] = serializer.save(user=request.user)
+
+        if not run_with_product_analytics_consent(request.user, write_event):
+            return Response({'accepted': False, 'reason': 'product_analytics_opt_out'}, status=status.HTTP_202_ACCEPTED)
+        return Response(self.get_serializer(saved['data']).data, status=status.HTTP_201_CREATED)
+
 
 class TrackUsageView(APIView):
     """Track usage event."""
@@ -135,33 +148,44 @@ class TrackUsageView(APIView):
         
         data = serializer.validated_data
         
-        event = UsageEvent.objects.create(
-            design_system_id=data['design_system_id'],
-            event_type=data['event_type'],
-            component_id=data.get('component_id', ''),
-            component_name=data.get('component_name', ''),
-            style_id=data.get('style_id', ''),
-            style_name=data.get('style_name', ''),
-            user=request.user,
-            project_id=data.get('project_id'),
-            metadata=data.get('metadata', {})
-        )
-        
-        # Update component usage count
-        if data.get('component_id') and data['event_type'] == 'insert':
-            usage, created = ComponentUsage.objects.get_or_create(
-                design_system_id=data['design_system_id'],
-                component_id=data['component_id'],
-                defaults={'component_name': data.get('component_name', '')}
+        from analytics.privacy import run_with_product_analytics_consent
+        result = {}
+
+        def write_event():
+            event = UsageEvent.objects.create(
+                design_system_id=data['design_system_id'], event_type=data['event_type'],
+                component_id=data.get('component_id', ''), component_name='',
+                style_id=data.get('style_id', ''), style_name='',
+                user=request.user, project_id=data.get('project_id'), metadata={}
             )
-            usage.usage_count += 1
-            usage.last_used_at = timezone.now()
-            usage.last_used_by = request.user
-            if data.get('project_id'):
-                usage.last_used_in_project_id = data['project_id']
-            usage.save()
-        
-        return Response(UsageEventSerializer(event).data, status=status.HTTP_201_CREATED)
+            if data.get('component_id') and data['event_type'] == 'insert':
+                usage, _ = ComponentUsage.objects.get_or_create(
+                    design_system_id=data['design_system_id'], component_id=data['component_id'],
+                    defaults={'component_name': data.get('component_id', '')}
+                )
+                usage.usage_count += 1
+                usage.last_used_at = timezone.now()
+                usage.last_used_by = request.user
+                if data.get('project_id'):
+                    usage.last_used_in_project_id = data['project_id']
+                usage.save()
+            result['event'] = event
+            if data['event_type'] == 'insert' and data.get('component_id') and data.get('project_id'):
+                from projects.models import Project
+                from analytics.tracking import record_product_event
+                project = Project.objects.filter(pk=data['project_id'], user=request.user).first()
+                if project:
+                    record_product_event(
+                        request.user, 'brand_component_reuse', {
+                            'project_id': project.id,
+                            'component_id': data['component_id'],
+                            **({'workspace_id': str(project.workspace_id)} if project.workspace_id else {}),
+                        },
+                    )
+
+        if not run_with_product_analytics_consent(request.user, write_event):
+            return Response({'accepted': False, 'reason': 'product_analytics_opt_out'}, status=status.HTTP_202_ACCEPTED)
+        return Response(UsageEventSerializer(result['event']).data, status=status.HTTP_201_CREATED)
 
 
 class DeprecationNoticeViewSet(viewsets.ModelViewSet):

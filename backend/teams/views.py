@@ -5,10 +5,11 @@ from rest_framework.permissions import IsAuthenticated
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.db.models import Q
+from django.db import transaction
 import secrets
 from datetime import timedelta
 
-from .models import Team, TeamMembership, TeamInvitation, TeamProject, Comment, TeamActivity
+from .models import Team, TeamMembership, TeamInvitation, TeamProject, Comment, TeamActivity, Workspace, WorkspaceMembership, WorkspaceAuditEvent
 from .serializers import (
     TeamSerializer, TeamCreateSerializer, TeamMembershipSerializer,
     TeamInvitationSerializer, TeamInvitationCreateSerializer,
@@ -25,7 +26,7 @@ class TeamViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         return Team.objects.filter(
-            Q(owner=user) | Q(members=user)
+            Q(owner=user) | Q(memberships__user=user, memberships__is_active=True)
         ).distinct()
     
     def get_serializer_class(self):
@@ -40,6 +41,20 @@ class TeamViewSet(viewsets.ModelViewSet):
             team=team,
             user=self.request.user,
             role='owner'
+        )
+        workspace = Workspace.objects.create(
+            name=team.name,
+            slug=f'legacy-team-{team.pk}',
+            owner=self.request.user,
+            personal=False,
+            max_members=team.max_members,
+            legacy_team=team,
+        )
+        WorkspaceMembership.objects.create(workspace=workspace, user=self.request.user, role='owner')
+        WorkspaceAuditEvent.objects.create(
+            workspace=workspace, workspace_id_snapshot=workspace.pk,
+            actor=self.request.user, event_type='workspace_created',
+            details={'source': 'legacy_team_api'},
         )
     
     @action(detail=True, methods=['get'], permission_classes=[IsTeamMember])
@@ -65,6 +80,16 @@ class TeamViewSet(viewsets.ModelViewSet):
         serializer = TeamInvitationCreateSerializer(data=request.data)
         
         if serializer.is_valid():
+            if serializer.validated_data.get('role') == 'owner':
+                return Response({'code': 'owner_transfer_required', 'error': 'Ownership can only change through workspace transfer.'}, status=status.HTTP_400_BAD_REQUEST)
+            workspace = getattr(team, 'workspace', None)
+            if workspace:
+                now = timezone.now()
+                active = workspace.memberships.filter(is_active=True).count()
+                pending = workspace.invitations.filter(status='pending', expires_at__gt=now).count()
+                pending += team.invitations.filter(status='pending', expires_at__gt=now).count()
+                if active + pending >= workspace.max_members:
+                    return Response({'code': 'member_limit_reached', 'error': 'The workspace member limit is full.'}, status=status.HTTP_409_CONFLICT)
             # Generate unique token
             token = secrets.token_urlsafe(32)
             expires_at = timezone.now() + timedelta(days=7)
@@ -87,6 +112,7 @@ class TeamViewSet(viewsets.ModelViewSet):
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
     
     @action(detail=True, methods=['post'], permission_classes=[IsTeamAdmin])
+    @transaction.atomic
     def remove_member(self, request, pk=None):
         """Remove a member from the team"""
         team = self.get_object()
@@ -99,7 +125,7 @@ class TeamViewSet(viewsets.ModelViewSet):
             )
         
         # Cannot remove owner
-        if team.owner.id == int(user_id):
+        if str(team.owner_id) == str(user_id):
             return Response(
                 {'error': 'Cannot remove team owner'},
                 status=status.HTTP_400_BAD_REQUEST
@@ -110,7 +136,20 @@ class TeamViewSet(viewsets.ModelViewSet):
             team=team,
             user_id=user_id
         )
-        membership.delete()
+        membership.is_active = False
+        membership.save(update_fields=['is_active', 'updated_at'])
+        workspace = getattr(team, 'workspace', None)
+        if workspace:
+            WorkspaceMembership.objects.filter(workspace=workspace, user_id=user_id).update(is_active=False)
+            from projects.models import Project
+            project_ids = list(Project.objects.filter(workspace=workspace).values_list('pk', flat=True))
+            WorkspaceAuditEvent.objects.create(
+                workspace=workspace, workspace_id_snapshot=workspace.pk,
+                actor=request.user, target_user=membership.user,
+                event_type='member_removed', details={'role': membership.role, 'source': 'legacy_team_api'},
+            )
+            from .workspace_views import _revoke_member_rooms
+            transaction.on_commit(lambda ids=project_ids, uid=membership.user_id: _revoke_member_rooms(ids, uid))
         
         # Log activity
         TeamActivity.objects.create(
@@ -134,16 +173,24 @@ class TeamViewSet(viewsets.ModelViewSet):
                 {'error': 'user_id and role are required'},
                 status=status.HTTP_400_BAD_REQUEST
             )
+        if new_role not in {'admin', 'member', 'viewer'}:
+            return Response({'code': 'invalid_role', 'error': 'Choose admin, member or viewer; ownership transfer is separate.'}, status=status.HTTP_400_BAD_REQUEST)
         
         membership = get_object_or_404(
             TeamMembership,
             team=team,
             user_id=user_id
         )
+        if membership.user_id == team.owner_id or membership.role == 'owner':
+            return Response({'code': 'owner_transfer_required', 'error': 'Transfer workspace ownership before changing the owner role.'}, status=status.HTTP_409_CONFLICT)
         
         old_role = membership.role
         membership.role = new_role
         membership.save()
+        workspace = getattr(team, 'workspace', None)
+        workspace_role = {'admin': 'admin', 'member': 'editor', 'viewer': 'viewer'}[new_role]
+        if workspace:
+            WorkspaceMembership.objects.filter(workspace=workspace, user=membership.user).update(role=workspace_role)
         
         # Log activity
         TeamActivity.objects.create(
@@ -184,6 +231,21 @@ class TeamViewSet(viewsets.ModelViewSet):
                 {'error': 'You can only add your own projects'},
                 status=status.HTTP_403_FORBIDDEN
             )
+
+        membership = TeamMembership.objects.filter(team=team, user=request.user, is_active=True).first()
+        if membership is None or not membership.can_create_projects:
+            return Response({'code': 'project_creation_forbidden', 'error': 'Your workspace role cannot add projects.'}, status=status.HTTP_403_FORBIDDEN)
+
+        workspace = getattr(team, 'workspace', None)
+        if workspace:
+            if project.workspace_id and project.workspace_id != workspace.pk:
+                return Response({'code': 'project_tenant_conflict', 'error': 'This project already belongs to another workspace.'}, status=status.HTTP_409_CONFLICT)
+            conflicting_share = project.team_associations.filter(is_shared=True).exclude(team=team).exclude(team__workspace=workspace).exists()
+            if conflicting_share:
+                return Response({'code': 'project_tenant_ambiguous', 'error': 'A project shared to another workspace cannot be attached here.'}, status=status.HTTP_409_CONFLICT)
+            if project.workspace_id is None:
+                project.workspace = workspace
+                project.save(update_fields=['workspace'])
         
         # Create team project link
         team_project, created = TeamProject.objects.get_or_create(
@@ -228,6 +290,7 @@ class TeamInvitationViewSet(viewsets.ReadOnlyModelViewSet):
         )
     
     @action(detail=True, methods=['post'])
+    @transaction.atomic
     def accept(self, request, pk=None):
         """Accept team invitation"""
         invitation = self.get_object()
@@ -245,13 +308,34 @@ class TeamInvitationViewSet(viewsets.ReadOnlyModelViewSet):
                 {'error': 'Invitation has expired'},
                 status=status.HTTP_400_BAD_REQUEST
             )
+
+        workspace = getattr(invitation.team, 'workspace', None)
+        if workspace:
+            workspace = Workspace.objects.select_for_update().get(pk=workspace.pk)
+            now = timezone.now()
+            active_count = workspace.memberships.filter(is_active=True).count()
+            pending_count = workspace.invitations.filter(status='pending', expires_at__gt=now).count()
+            pending_count += invitation.team.invitations.filter(status='pending', expires_at__gt=now).exclude(pk=invitation.pk).count()
+            existing = WorkspaceMembership.objects.filter(workspace=workspace, user=request.user, is_active=True).exists()
+            if not existing and active_count + pending_count >= workspace.max_members:
+                return Response({'code': 'member_limit_reached', 'error': 'The workspace member limit is full.'}, status=status.HTTP_409_CONFLICT)
+
+        if invitation.email.casefold() != request.user.email.casefold():
+            return Response({'code': 'invitation_account_mismatch', 'error': 'Sign in with the invited email address.'}, status=status.HTTP_404_NOT_FOUND)
         
         # Add user to team
-        TeamMembership.objects.create(
+        TeamMembership.objects.update_or_create(
             team=invitation.team,
             user=request.user,
-            role=invitation.role
+            defaults={'role': invitation.role, 'is_active': True}
         )
+        workspace = getattr(invitation.team, 'workspace', None)
+        if workspace:
+            role_map = {'owner': 'owner', 'admin': 'admin', 'member': 'editor', 'viewer': 'viewer'}
+            WorkspaceMembership.objects.update_or_create(
+                workspace=workspace, user=request.user,
+                defaults={'role': role_map.get(invitation.role, 'viewer'), 'is_active': True},
+            )
         
         invitation.status = 'accepted'
         invitation.responded_at = timezone.now()

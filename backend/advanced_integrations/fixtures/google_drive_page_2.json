@@ -1,0 +1,6 @@
+{
+  "files": [
+    { "id": "f-2", "name": "Palette duplicate" },
+    { "id": "f-3", "name": "Private", "access_token": "must-not-persist" }
+  ]
+}

@@ -147,11 +147,12 @@ class AdvancedRateLimitMiddleware(MiddlewareMixin):
     
     @staticmethod
     def _get_client_ip(request):
-        """Get client IP from request headers"""
-        x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-        if x_forwarded_for:
-            return x_forwarded_for.split(',')[0].strip()
-        return request.META.get('REMOTE_ADDR', '0.0.0.0')
+        """Trusted-proxy-aware client IP (ignores spoofed XFF from untrusted peers)."""
+        try:
+            from subscriptions.abuse_limits import get_client_ip
+            return get_client_ip(request)
+        except Exception:
+            return request.META.get('REMOTE_ADDR', '0.0.0.0')
 
 
 class BotProtectionMiddleware(MiddlewareMixin):
@@ -241,10 +242,11 @@ class BotProtectionMiddleware(MiddlewareMixin):
     
     @staticmethod
     def _get_client_ip(request):
-        x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-        if x_forwarded_for:
-            return x_forwarded_for.split(',')[0].strip()
-        return request.META.get('REMOTE_ADDR', '0.0.0.0')
+        try:
+            from subscriptions.abuse_limits import get_client_ip
+            return get_client_ip(request)
+        except Exception:
+            return request.META.get('REMOTE_ADDR', '0.0.0.0')
 
 
 class RequestValidationMiddleware(MiddlewareMixin):
@@ -391,10 +393,11 @@ class RequestValidationMiddleware(MiddlewareMixin):
     
     @staticmethod
     def _get_client_ip(request):
-        x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-        if x_forwarded_for:
-            return x_forwarded_for.split(',')[0].strip()
-        return request.META.get('REMOTE_ADDR', '0.0.0.0')
+        try:
+            from subscriptions.abuse_limits import get_client_ip
+            return get_client_ip(request)
+        except Exception:
+            return request.META.get('REMOTE_ADDR', '0.0.0.0')
 
 
 class AnomalyDetectionMiddleware(MiddlewareMixin):
@@ -506,10 +509,11 @@ class AnomalyDetectionMiddleware(MiddlewareMixin):
     
     @staticmethod
     def _get_client_ip(request):
-        x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-        if x_forwarded_for:
-            return x_forwarded_for.split(',')[0].strip()
-        return request.META.get('REMOTE_ADDR', '0.0.0.0')
+        try:
+            from subscriptions.abuse_limits import get_client_ip
+            return get_client_ip(request)
+        except Exception:
+            return request.META.get('REMOTE_ADDR', '0.0.0.0')
 
 
 class SecurityResponseMiddleware(MiddlewareMixin):
@@ -519,6 +523,9 @@ class SecurityResponseMiddleware(MiddlewareMixin):
     
     def process_response(self, request, response):
         """Add comprehensive security headers"""
+        from django.conf import settings as dj_settings
+        if getattr(dj_settings, 'SECURITY_HEADERS_ENFORCE', True) is False:
+            return response
         
         # Prevent MIME type sniffing
         response['X-Content-Type-Options'] = 'nosniff'

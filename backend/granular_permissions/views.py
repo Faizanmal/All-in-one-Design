@@ -3,6 +3,10 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.views import APIView
+from django.core import signing
+from django.http import HttpResponse
+from django.conf import settings
+import uuid
 from django.shortcuts import get_object_or_404
 from django.contrib.auth.models import User
 from django.utils import timezone
@@ -340,10 +344,17 @@ class ShareLinkViewSet(viewsets.ModelViewSet):
         return queryset.select_related('project')
     
     def perform_create(self, serializer):
+        from rest_framework.exceptions import PermissionDenied
+        project = serializer.validated_data['project']
+        if not self.request.user.is_staff and project.user_id != self.request.user.pk:
+            raise PermissionDenied('Only the project owner can create share links.')
         import secrets
+        from django.contrib.auth.hashers import make_password
+        password = serializer.validated_data.get('password') or ''
         serializer.save(
             created_by=self.request.user,
-            token=secrets.token_urlsafe(32)
+            token=secrets.token_urlsafe(32),
+            password=make_password(password) if password else '',
         )
     
     @action(detail=True, methods=['post'])
@@ -399,8 +410,13 @@ class ValidateShareLinkView(APIView):
     permission_classes = []  # Public endpoint
     
     def post(self, request):
+        if not getattr(settings, 'SHARE_LINK_ACCESS_ENABLED', True):
+            return Response({'error': 'Share links are temporarily unavailable'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
         token = request.data.get('token')
         password = request.data.get('password')
+
+        if not isinstance(token, str) or not token or len(token) > 100:
+            return Response({'error': 'Invalid or expired link'}, status=status.HTTP_404_NOT_FOUND)
         
         result = PermissionManager.validate_share_link(token)
         
@@ -411,20 +427,119 @@ class ValidateShareLinkView(APIView):
             )
         
         if result['requires_password']:
-            link = ShareLink.objects.get(token=token)
-            # In production, use proper password hashing
-            if password != link.password:
+            from django.contrib.auth.hashers import check_password, identify_hasher
+            link = ShareLink.objects.filter(token=token, is_active=True).first()
+            valid_password = False
+            if link and password:
+                try:
+                    identify_hasher(link.password)
+                    valid_password = check_password(password, link.password)
+                except ValueError:
+                    valid_password = password == link.password  # legacy plaintext links remain readable
+            if not valid_password:
                 return Response(
                     {'error': 'Invalid password'},
                     status=status.HTTP_401_UNAUTHORIZED
                 )
         
         # Increment use count
-        ShareLink.objects.filter(token=token).update(
-            use_count=models.F('use_count') + 1
+        if not PermissionManager.consume_share_link(token):
+            return Response({'error': 'Invalid or expired link'}, status=status.HTTP_404_NOT_FOUND)
+
+        link = ShareLink.objects.filter(token=token, is_active=True).first()
+        if not link:
+            return Response({'error': 'Invalid or expired link'}, status=status.HTTP_404_NOT_FOUND)
+        result['access_token'] = signing.dumps(
+            {'link_id': link.pk, 'token': token},
+            salt='share-link-access-v1',
         )
         
         return Response(result)
+
+
+class SharedProjectAccessView(APIView):
+    """Token-backed read/export surface; link state is rechecked on every request."""
+    permission_classes = []
+
+    def _disabled(self):
+        return not getattr(settings, 'SHARE_LINK_ACCESS_ENABLED', True)
+
+    def _get_link(self, request, token):
+        grant = request.headers.get('X-Share-Access', '')
+        try:
+            payload = signing.loads(grant, salt='share-link-access-v1', max_age=3600)
+        except signing.BadSignature:
+            return None
+        if payload.get('token') != token:
+            return None
+        return ShareLink.objects.filter(
+            pk=payload.get('link_id'), token=token, is_active=True,
+        ).select_related('project').first() if PermissionManager.validate_share_link(token) else None
+
+    @staticmethod
+    def _scoped_design(link):
+        design_data = link.project.design_data
+        if not link.allowed_pages:
+            return design_data
+        if isinstance(design_data, dict) and isinstance(design_data.get('pages'), list):
+            allowed = {str(page_id) for page_id in link.allowed_pages}
+            return {
+                **design_data,
+                'pages': [
+                    page for page in design_data['pages']
+                    if isinstance(page, dict) and str(page.get('id')) in allowed
+                ],
+            }
+        # Unknown legacy page schemas are not returned beyond the requested scope.
+        return {'pages': []}
+
+    def get(self, request, token):
+        if self._disabled():
+            return Response({'error': 'Share links are temporarily unavailable'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        link = self._get_link(request, token)
+        if not link:
+            return Response({'error': 'Invalid or expired share access'}, status=status.HTTP_404_NOT_FOUND)
+        project = link.project
+        limited_pages = bool(link.allowed_pages)
+        design_data = self._scoped_design(link)
+        return Response({
+            'id': project.pk,
+            'name': project.name,
+            'project_type': project.project_type,
+            'canvas_width': project.canvas_width,
+            'canvas_height': project.canvas_height,
+            'canvas_background': project.canvas_background,
+            'design_data': design_data,
+            'limited_pages': limited_pages,
+            'allowed_pages': link.allowed_pages,
+            'can_comment': link.can_comment,
+            'can_export': link.can_export,
+        })
+
+    def post(self, request, token, export_format):
+        if self._disabled():
+            return Response({'error': 'Share links are temporarily unavailable'}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+        link = self._get_link(request, token)
+        if not link:
+            return Response({'error': 'Invalid or expired share access'}, status=status.HTTP_404_NOT_FOUND)
+        if not link.can_export:
+            return Response({'error': 'Export is not allowed for this share link'}, status=status.HTTP_403_FORBIDDEN)
+        project = link.project
+        try:
+            from projects.export_service import ExportService
+            design_data = self._scoped_design(link)
+            if export_format == 'svg':
+                output = ExportService.export_to_svg(design_data)
+                response = HttpResponse(output, content_type='image/svg+xml')
+            elif export_format == 'pdf':
+                output = ExportService.export_to_pdf(design_data, project.canvas_width, project.canvas_height)
+                response = HttpResponse(output, content_type='application/pdf')
+            else:
+                return Response({'error': 'Unsupported export format'}, status=status.HTTP_404_NOT_FOUND)
+            response['Content-Disposition'] = f'attachment; filename="{project.name}.{export_format}"'
+            return response
+        except Exception:
+            return Response({'error': 'Export failed', 'trace_id': str(uuid.uuid4())}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
     
     def _send_permission_invite_email(self, permission, user):
         """Send permission invitation email"""

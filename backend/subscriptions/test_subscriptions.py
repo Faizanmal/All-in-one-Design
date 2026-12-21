@@ -121,6 +121,7 @@ class TestUsageQuota:
             ai_requests_limit=50,
             exports_used=3,
             exports_limit=10,
+            storage_bytes_limit=1024 * 1024 * 1024,
         )
         assert quota.ai_requests_used == 10
 

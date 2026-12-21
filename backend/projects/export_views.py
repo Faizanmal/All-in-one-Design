@@ -7,11 +7,37 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework import status
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
+from uuid import uuid4
+import logging
 
 from .models import Project, ExportTemplate
 from .export_service import ExportService
 from .serializers import ExportTemplateSerializer
-from analytics.models import UserActivity
+from analytics.tracking import record_product_event
+from .object_access import exportable_projects_q
+
+logger = logging.getLogger(__name__)
+
+
+def _exportable_project(request, project_id):
+    return get_object_or_404(Project.objects.filter(exportable_projects_q(request.user)), id=project_id)
+
+
+def _export_failure(request, project=None, projects=None):
+    trace_id = str(uuid4())
+    targets = [project] if project is not None else list(projects or [])
+    for target in targets:
+        record_product_event(request.user, 'editor_error', {
+            'project_id': target.id,
+            'category': 'export',
+            'code': 'export_failed',
+            **({'workspace_id': str(target.workspace_id)} if target.workspace_id else {}),
+        })
+    logger.error('Project export failed trace_id=%s', trace_id)
+    return Response(
+        {'error': 'export_failed', 'message': 'The export could not be completed. Retry or contact support with this trace ID.', 'trace_id': trace_id},
+        status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+    )
 
 
 @api_view(['POST'])
@@ -19,7 +45,7 @@ from analytics.models import UserActivity
 def export_project_pdf(request, project_id):
     """
     Export a project to PDF format with options
-    
+
     POST /api/v1/projects/{id}/export/pdf/
     Body: {
         "quality": "high",
@@ -29,11 +55,11 @@ def export_project_pdf(request, project_id):
         "include_metadata": true
     }
     """
-    project = get_object_or_404(Project, id=project_id, user=request.user)
-    
+    project = _exportable_project(request, project_id)
+
     options = request.data
     quality = options.get('quality', 'high')
-    
+
     try:
         # Export to PDF
         pdf_bytes = ExportService.export_to_pdf(
@@ -41,28 +67,16 @@ def export_project_pdf(request, project_id):
             project.canvas_width,
             project.canvas_height
         )
-        
+
         # Track export activity
-        UserActivity.objects.create(
-            user=request.user,
-            action='export_pdf',
-            description=f"Exported project '{project.name}' to PDF",
-            metadata={
-                'project_id': project.id,
-                'format': 'pdf',
-                'quality': quality
-            }
-        )
-        
+        record_product_event(request.user, 'project_export', {'project_id': project.id, 'format': 'pdf', **({'workspace_id': str(project.workspace_id)} if project.workspace_id else {})})
+
         response = HttpResponse(pdf_bytes, content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="{project.name}.pdf"'
         return response
-        
-    except Exception as e:
-        return Response(
-            {'error': str(e)},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR
-        )
+
+    except Exception:
+        return _export_failure(request, project)
 
 
 @api_view(['POST'])
@@ -70,7 +84,7 @@ def export_project_pdf(request, project_id):
 def export_project_figma(request, project_id):
     """
     Export a project to Figma JSON format
-    
+
     POST /api/v1/projects/{id}/export/figma/
     Body: {
         "include_constraints": true,
@@ -78,34 +92,23 @@ def export_project_figma(request, project_id):
         "convert_effects": true
     }
     """
-    project = get_object_or_404(Project, id=project_id, user=request.user)
-    
+    project = _exportable_project(request, project_id)
+
     try:
         # Export to Figma JSON
         figma_json = ExportService.export_to_figma_json(project.design_data)
-        
+
         # Track export activity
-        UserActivity.objects.create(
-            user=request.user,
-            action='export_figma',
-            description=f"Exported project '{project.name}' to Figma JSON",
-            metadata={
-                'project_id': project.id,
-                'format': 'figma_json'
-            }
-        )
-        
+        record_product_event(request.user, 'project_export', {'project_id': project.id, 'format': 'figma_json', **({'workspace_id': str(project.workspace_id)} if project.workspace_id else {})})
+
         return Response({
             'success': True,
             'figma_json': figma_json,
             'project_name': project.name
         })
-        
-    except Exception as e:
-        return Response(
-            {'error': str(e)},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR
-        )
+
+    except Exception:
+        return _export_failure(request, project)
 
 
 @api_view(['POST'])
@@ -113,7 +116,7 @@ def export_project_figma(request, project_id):
 def export_project_svg_optimized(request, project_id):
     """
     Export a project to optimized SVG format
-    
+
     POST /api/v1/projects/{id}/export/svg/optimized/
     Body: {
         "remove_ids": true,
@@ -122,38 +125,24 @@ def export_project_svg_optimized(request, project_id):
         "minify": true
     }
     """
-    project = get_object_or_404(Project, id=project_id, user=request.user)
-    
+    project = _exportable_project(request, project_id)
+
     try:
         # Export to SVG
         svg_content = ExportService.export_to_svg(project.design_data)
-        
+
         # Optimize SVG
         optimized_svg = ExportService.optimize_svg(svg_content)
-        
+
         # Track export activity
-        UserActivity.objects.create(
-            user=request.user,
-            action='export_svg',
-            description=f"Exported project '{project.name}' to optimized SVG",
-            metadata={
-                'project_id': project.id,
-                'format': 'svg_optimized',
-                'original_size': len(svg_content),
-                'optimized_size': len(optimized_svg),
-                'reduction': f"{(1 - len(optimized_svg)/len(svg_content)) * 100:.1f}%"
-            }
-        )
-        
+        record_product_event(request.user, 'project_export', {'project_id': project.id, 'format': 'svg_optimized', **({'workspace_id': str(project.workspace_id)} if project.workspace_id else {})})
+
         response = HttpResponse(optimized_svg, content_type='image/svg+xml')
         response['Content-Disposition'] = f'attachment; filename="{project.name}.svg"'
         return response
-        
-    except Exception as e:
-        return Response(
-            {'error': str(e)},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR
-        )
+
+    except Exception:
+        return _export_failure(request, project)
 
 
 @api_view(['POST'])
@@ -161,7 +150,7 @@ def export_project_svg_optimized(request, project_id):
 def batch_export_projects(request):
     """
     Export multiple projects in a single ZIP file
-    
+
     POST /api/v1/projects/export/batch/
     Body: {
         "project_ids": [1, 2, 3],
@@ -171,50 +160,43 @@ def batch_export_projects(request):
     """
     project_ids = request.data.get('project_ids', [])
     export_format = request.data.get('format', 'svg')
-    
+
     if not project_ids:
         return Response(
             {'error': 'No project IDs provided'},
             status=status.HTTP_400_BAD_REQUEST
         )
-    
+
     # Get projects owned by user
     projects = Project.objects.filter(
         id__in=project_ids,
         user=request.user
     )
-    
+
     if not projects.exists():
         return Response(
             {'error': 'No valid projects found'},
             status=status.HTTP_404_NOT_FOUND
         )
-    
+
     try:
         # Create ZIP with all exports
         zip_bytes = ExportService.export_batch(projects, format=export_format)
-        
+
         # Track export activity
-        UserActivity.objects.create(
-            user=request.user,
-            action='batch_export',
-            description=f"Batch exported {projects.count()} projects as {export_format.upper()}",
-            metadata={
-                'project_ids': list(project_ids),
-                'format': export_format,
-                'count': projects.count()
-            }
-        )
-        
+        for exported_project in projects:
+            record_product_event(request.user, 'project_export', {
+                'project_id': exported_project.id,
+                'format': 'batch_zip',
+                **({'workspace_id': str(exported_project.workspace_id)} if exported_project.workspace_id else {}),
+            })
+
         response = HttpResponse(zip_bytes, content_type='application/zip')
         response['Content-Disposition'] = f'attachment; filename="batch_export_{export_format}.zip"'
         return response
-        
-    except Exception as e:
-        return Response(
-            {'error': str(e)},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR
-        )
+
+    except Exception:
+        return _export_failure(request, projects=projects)
 
 
 @api_view(['POST'])
@@ -222,7 +204,7 @@ def batch_export_projects(request):
 def create_export_template(request):
     """
     Create a reusable export template
-    
+
     POST /api/v1/projects/export/templates/
     Body: {
         "name": "High Quality PDF",
@@ -233,17 +215,17 @@ def create_export_template(request):
     """
     name = request.data.get('name')
     template_data = request.data
-    
+
     if not name:
         return Response(
             {'error': 'Template name is required'},
             status=status.HTTP_400_BAD_REQUEST
         )
-    
+
     try:
         # Create template using service
         template_config = ExportService.create_export_template(name, template_data)
-        
+
         # Save to database
         export_template = ExportTemplate.objects.create(
             user=request.user,
@@ -251,15 +233,12 @@ def create_export_template(request):
             format=template_config['format'],
             settings=template_config
         )
-        
+
         serializer = ExportTemplateSerializer(export_template)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
-        
-    except Exception as e:
-        return Response(
-            {'error': str(e)},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR
-        )
+
+    except Exception:
+        return _export_failure(request, project)
 
 
 @api_view(['POST'])
@@ -267,31 +246,22 @@ def create_export_template(request):
 def export_with_template(request, project_id, template_id):
     """
     Export project using a saved template
-    
+
     POST /api/v1/projects/{id}/export/template/{template_id}/
     """
-    project = get_object_or_404(Project, id=project_id, user=request.user)
+    project = _exportable_project(request, project_id)
     template = get_object_or_404(ExportTemplate, id=template_id, user=request.user)
-    
+
     try:
         # Export using template
         export_bytes = ExportService.export_with_template(
             project.design_data,
             template.settings
         )
-        
+
         # Track export activity
-        UserActivity.objects.create(
-            user=request.user,
-            action='template_export',
-            description=f"Exported '{project.name}' using template '{template.name}'",
-            metadata={
-                'project_id': project.id,
-                'template_id': template.id,
-                'format': template.format
-            }
-        )
-        
+        record_product_event(request.user, 'project_export', {'project_id': project.id, 'format': 'template', **({'workspace_id': str(project.workspace_id)} if project.workspace_id else {})})
+
         # Determine content type and extension
         content_types = {
             'svg': 'image/svg+xml',
@@ -299,19 +269,16 @@ def export_with_template(request, project_id, template_id):
             'png': 'image/png',
             'figma': 'application/json'
         }
-        
+
         content_type = content_types.get(template.format, 'application/octet-stream')
         ext = template.format if template.format != 'figma' else 'figma.json'
-        
+
         response = HttpResponse(export_bytes, content_type=content_type)
         response['Content-Disposition'] = f'attachment; filename="{project.name}.{ext}"'
         return response
-        
-    except Exception as e:
-        return Response(
-            {'error': str(e)},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR
-        )
+
+    except Exception:
+        return _export_failure(request, project)
 
 
 @api_view(['GET'])
@@ -319,7 +286,7 @@ def export_with_template(request, project_id, template_id):
 def list_export_templates(request):
     """
     List all export templates for the user
-    
+
     GET /api/v1/projects/export/templates/
     """
     templates = ExportTemplate.objects.filter(user=request.user)
@@ -332,7 +299,7 @@ def list_export_templates(request):
 def delete_export_template(request, template_id):
     """
     Delete an export template
-    
+
     DELETE /api/v1/projects/export/templates/{id}/
     """
     template = get_object_or_404(ExportTemplate, id=template_id, user=request.user)
@@ -345,15 +312,15 @@ def delete_export_template(request, template_id):
 def export_social_media_pack(request, project_id):
     """
     Export project in multiple social media sizes in one ZIP
-    
+
     POST /api/v1/projects/{id}/export/social-pack/
     Body: {
         "platforms": ["instagram", "facebook", "twitter", "linkedin"]
     }
     """
-    project = get_object_or_404(Project, id=project_id, user=request.user)
+    project = _exportable_project(request, project_id)
     platforms = request.data.get('platforms', ['instagram', 'facebook', 'twitter'])
-    
+
     # Social media dimensions
     dimensions = {
         'instagram': {
@@ -377,12 +344,12 @@ def export_social_media_pack(request, project_id):
             'profile': (400, 400)
         }
     }
-    
+
     import io
     import zipfile
-    
+
     buffer = io.BytesIO()
-    
+
     try:
         with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
             for platform in platforms:
@@ -394,32 +361,21 @@ def export_social_media_pack(request, project_id):
                             width,
                             height
                         )
-                        
+
                         filename = f"{platform}_{size_type}_{width}x{height}.png"
                         zip_file.writestr(filename, png_bytes)
-        
+
         buffer.seek(0)
-        
+
         # Track export activity
-        UserActivity.objects.create(
-            user=request.user,
-            action='social_pack_export',
-            description=f"Exported '{project.name}' as social media pack",
-            metadata={
-                'project_id': project.id,
-                'platforms': platforms
-            }
-        )
-        
+        record_product_event(request.user, 'project_export', {'project_id': project.id, 'format': 'social_pack', **({'workspace_id': str(project.workspace_id)} if project.workspace_id else {})})
+
         response = HttpResponse(buffer.getvalue(), content_type='application/zip')
         response['Content-Disposition'] = f'attachment; filename="{project.name}_social_pack.zip"'
         return response
-        
-    except Exception as e:
-        return Response(
-            {'error': str(e)},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR
-        )
+
+    except Exception:
+        return _export_failure(request, project)
 
 
 @api_view(['POST'])
@@ -427,7 +383,7 @@ def export_social_media_pack(request, project_id):
 def export_print_ready(request, project_id):
     """
     Export project in print-ready format with bleed marks
-    
+
     POST /api/v1/projects/{id}/export/print-ready/
     Body: {
         "format": "pdf",
@@ -437,13 +393,13 @@ def export_print_ready(request, project_id):
         "color_mode": "CMYK"
     }
     """
-    project = get_object_or_404(Project, id=project_id, user=request.user)
-    
+    project = _exportable_project(request, project_id)
+
     options = request.data
     size = options.get('size', 'A4')
     bleed = options.get('bleed', 3)  # mm
     crop_marks = options.get('crop_marks', True)
-    
+
     try:
         # For now, export as high-quality PDF
         # Future: Add actual bleed and crop marks
@@ -452,29 +408,16 @@ def export_print_ready(request, project_id):
             project.canvas_width,
             project.canvas_height
         )
-        
+
         # Track export activity
-        UserActivity.objects.create(
-            user=request.user,
-            action='print_ready_export',
-            description=f"Exported '{project.name}' as print-ready PDF",
-            metadata={
-                'project_id': project.id,
-                'size': size,
-                'bleed': bleed,
-                'crop_marks': crop_marks
-            }
-        )
-        
+        record_product_event(request.user, 'project_export', {'project_id': project.id, 'format': 'print_ready_pdf', **({'workspace_id': str(project.workspace_id)} if project.workspace_id else {})})
+
         response = HttpResponse(pdf_bytes, content_type='application/pdf')
         response['Content-Disposition'] = f'attachment; filename="{project.name}_print_ready.pdf"'
         return response
-        
-    except Exception as e:
-        return Response(
-            {'error': str(e)},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR
-        )
+
+    except Exception:
+        return _export_failure(request, project)
 
 
 @api_view(['GET'])
@@ -482,7 +425,7 @@ def export_print_ready(request, project_id):
 def export_formats_info(request):
     """
     Get information about available export formats and options
-    
+
     GET /api/v1/projects/export/formats/
     """
     formats = {
@@ -534,7 +477,7 @@ def export_formats_info(request):
             }
         }
     }
-    
+
     return Response({
         'formats': formats,
         'batch_export': True,

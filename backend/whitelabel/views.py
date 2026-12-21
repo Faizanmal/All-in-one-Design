@@ -1,4 +1,4 @@
-from rest_framework import viewsets, status, permissions
+from rest_framework import viewsets, status, permissions, serializers
 from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.response import Response
 from django.shortcuts import get_object_or_404
@@ -6,18 +6,20 @@ from django.utils import timezone
 from django.contrib.auth.hashers import make_password
 import secrets
 from django.db import models
+from datetime import timedelta
+import uuid
 
 from subscriptions.feature_gating import has_feature
 
 from .models import (
     Agency, AgencyMember, Client, ClientPortal, ClientFeedback,
-    APIKey, AgencyBilling, AgencyInvoice, BrandLibrary
+    APIKey, AgencyBilling, AgencyInvoice, BrandLibrary, ClientApproval
 )
 from .serializers import (
     AgencySerializer, AgencyCreateSerializer, AgencyMemberSerializer,
     ClientSerializer, ClientPortalSerializer, ClientFeedbackSerializer,
     APIKeySerializer, AgencyBillingSerializer, AgencyInvoiceSerializer,
-    BrandLibrarySerializer
+    BrandLibrarySerializer, ClientApprovalSerializer
 )
 
 
@@ -202,12 +204,24 @@ class ClientViewSet(AgencyResourceAccess, viewsets.ModelViewSet):
         
         # Regenerate token
         client.portal.access_token = secrets.token_urlsafe(32)
+        client.portal.token_expires = timezone.now() + timedelta(days=7)
+        client.portal.is_active = True
         client.portal.save()
         
         return Response({
             'portal_url': f"/client-portal/{client.portal.access_token}",
-            'token': client.portal.access_token
+            'token': client.portal.access_token,
+            'expires_at': client.portal.token_expires,
         })
+
+    @action(detail=True, methods=['post'])
+    def revoke_portal_link(self, request, agency_pk=None, pk=None):
+        client = self.get_object()
+        if not hasattr(client, 'portal'):
+            return Response({'error': 'No client invitation exists.', 'code': 'portal_missing', 'trace_id': str(uuid.uuid4())}, status=404)
+        client.portal.is_active = False
+        client.portal.save(update_fields=['is_active'])
+        return Response({'status': 'revoked', 'trace_id': str(uuid.uuid4())})
     
     @action(detail=True, methods=['get'])
     def feedback(self, request, agency_pk=None, pk=None):
@@ -245,6 +259,16 @@ class ClientFeedbackViewSet(AgencyResourceAccess, viewsets.ModelViewSet):
         feedback.resolved_at = timezone.now()
         feedback.save()
         return Response({'status': 'resolved'})
+
+
+class ClientApprovalViewSet(AgencyResourceAccess, viewsets.ReadOnlyModelViewSet):
+    serializer_class = ClientApprovalSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return ClientApproval.objects.filter(
+            client__agency_id=self.kwargs.get('agency_pk')
+        ).select_related('client', 'project', 'snapshot')
 
 
 class APIKeyViewSet(AgencyResourceAccess, viewsets.ModelViewSet):
@@ -377,11 +401,47 @@ class BrandLibraryViewSet(AgencyResourceAccess, viewsets.ModelViewSet):
 
 
 # Client Portal Public Access
+class ClientApprovalInputSerializer(serializers.Serializer):
+    project_id = serializers.IntegerField(min_value=1)
+    snapshot_version = serializers.IntegerField(min_value=1)
+    decision = serializers.ChoiceField(choices=['approved', 'changes_requested'])
+    message = serializers.CharField(required=False, allow_blank=True, max_length=5000)
+
+
+class ClientFeedbackInputSerializer(serializers.Serializer):
+    project_id = serializers.IntegerField(min_value=1)
+    type = serializers.ChoiceField(choices=['comment', 'revision_request'], default='comment')
+    content = serializers.CharField(max_length=5000, trim_whitespace=True)
+    position_x = serializers.FloatField(required=False, allow_null=True)
+    position_y = serializers.FloatField(required=False, allow_null=True)
+    page_number = serializers.IntegerField(required=False, min_value=1, default=1)
+
+
+def _active_portal(token):
+    """Return only an active, unexpired invitation; null expiry means expired."""
+    return ClientPortal.objects.select_related('client', 'client__agency').filter(
+        access_token=token,
+        is_active=True,
+        client__portal_enabled=True,
+        token_expires__gt=timezone.now(),
+    ).first()
+
+
+def _unavailable_portal_response():
+    return Response({
+        'error': 'This client review link is unavailable or expired. Ask the agency for a new invitation.',
+        'code': 'portal_unavailable',
+        'trace_id': str(uuid.uuid4()),
+    }, status=status.HTTP_410_GONE, headers={'Cache-Control': 'no-store'})
+
+
 @api_view(['GET'])
 @permission_classes([permissions.AllowAny])
 def client_portal_access(request, token):
-    """Access client portal with token"""
-    portal = get_object_or_404(ClientPortal, access_token=token, is_active=True)
+    """Read a client-scoped, read-only list of shared projects and saved revisions."""
+    portal = _active_portal(token)
+    if not portal:
+        return _unavailable_portal_response()
     
     # Update access stats
     portal.last_accessed = timezone.now()
@@ -389,35 +449,124 @@ def client_portal_access(request, token):
     portal.save()
     
     # Get visible projects
-    projects = portal.visible_projects.all()
+    projects = portal.visible_projects.filter(deleted_at__isnull=True).order_by('name')
+    project_rows = []
+    for project in projects:
+        revisions = project.snapshots.order_by('-version_number')[:50]
+        project_rows.append({
+            'id': str(project.pk),
+            'name': project.name,
+            'revisions': [{
+                'version_number': revision.version_number,
+                'version_label': revision.version_label,
+                'content_hash': revision.content_hash,
+                'thumbnail_url': request.build_absolute_uri(revision.thumbnail.url) if revision.thumbnail else None,
+                'created_at': revision.created_at,
+            } for revision in revisions],
+        })
     
-    return Response({
-        'client': ClientSerializer(portal.client).data,
+    response = Response({
+        'client': {'name': portal.client.name, 'company': portal.client.company},
+        'agency': {'name': portal.client.agency.name},
         'welcome_message': portal.welcome_message,
-        'projects': [{'id': str(p.id), 'name': p.name} for p in projects],
+        'projects': project_rows,
         'allow_comments': portal.allow_comments,
         'allow_approvals': portal.allow_approvals,
+        'expires_at': portal.token_expires,
     })
+    response['Cache-Control'] = 'no-store'
+    return response
 
 
 @api_view(['POST'])
 @permission_classes([permissions.AllowAny])
 def submit_client_feedback(request, token):
-    """Submit feedback through client portal"""
-    portal = get_object_or_404(ClientPortal, access_token=token, is_active=True)
+    """Submit scoped comments; approval decisions use the revision-bound endpoint."""
+    portal = _active_portal(token)
+    if not portal:
+        return _unavailable_portal_response()
     
     if not portal.allow_comments:
-        return Response({'error': 'Comments disabled'}, status=status.HTTP_403_FORBIDDEN)
-    
+        return Response({'error': 'Comments disabled', 'code': 'comments_disabled', 'trace_id': str(uuid.uuid4())}, status=status.HTTP_403_FORBIDDEN)
+    serializer = ClientFeedbackInputSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response({'error': 'Enter valid feedback and select a shared project.', 'details': serializer.errors, 'code': 'invalid_feedback', 'trace_id': str(uuid.uuid4())}, status=status.HTTP_400_BAD_REQUEST)
+    values = serializer.validated_data
+    project = portal.visible_projects.filter(pk=values['project_id'], deleted_at__isnull=True).first()
+    if not project:
+        return Response({'error': 'This project is not shared with this client.', 'code': 'project_not_shared', 'trace_id': str(uuid.uuid4())}, status=404)
     feedback = ClientFeedback.objects.create(
         client=portal.client,
-        project_id=request.data.get('project_id'),
-        feedback_type=request.data.get('type', 'comment'),
-        content=request.data.get('content'),
-        position_x=request.data.get('position_x'),
-        position_y=request.data.get('position_y'),
-        page_number=request.data.get('page_number', 1),
+        project=project,
+        feedback_type=values['type'],
+        content=values['content'],
+        position_x=values.get('position_x'),
+        position_y=values.get('position_y'),
+        page_number=values['page_number'],
     )
     
-    return Response(ClientFeedbackSerializer(feedback).data)
+    return Response(ClientFeedbackSerializer(feedback).data, status=status.HTTP_201_CREATED, headers={'Cache-Control': 'no-store'})
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([permissions.AllowAny])
+def client_portal_approvals(request, token):
+    """List this client's audit trail or record a decision for one saved revision."""
+    portal = _active_portal(token)
+    if not portal:
+        return _unavailable_portal_response()
+    if request.method == 'GET':
+        approvals = ClientApproval.objects.filter(
+            client=portal.client,
+            project__in=portal.visible_projects.all(),
+        ).order_by('-created_at')[:100]
+        response = Response([{
+            'id': str(item.id), 'project_id': item.project_id,
+            'project_name': item.project.name, 'snapshot_version': item.revision_number,
+            'revision_hash': item.revision_hash, 'decision': item.decision,
+            'message': item.message, 'reviewer_name': item.reviewer_name,
+            'created_at': item.created_at, 'trace_id': str(item.trace_id),
+        } for item in approvals])
+        response['Cache-Control'] = 'no-store'
+        return response
+
+    if not portal.allow_approvals:
+        return Response({'error': 'Approvals are disabled for this invitation.', 'code': 'approvals_disabled', 'trace_id': str(uuid.uuid4())}, status=status.HTTP_403_FORBIDDEN)
+    serializer = ClientApprovalInputSerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response({'error': 'Choose a shared project, saved revision and valid decision.', 'details': serializer.errors, 'code': 'invalid_approval', 'trace_id': str(uuid.uuid4())}, status=status.HTTP_400_BAD_REQUEST)
+    values = serializer.validated_data
+    if values.get('message') and not portal.allow_comments:
+        return Response({'error': 'Comments are disabled for this invitation.', 'code': 'comments_disabled', 'trace_id': str(uuid.uuid4())}, status=status.HTTP_403_FORBIDDEN)
+    project = portal.visible_projects.filter(pk=values['project_id'], deleted_at__isnull=True).first()
+    if not project:
+        return Response({'error': 'This project is not shared with this client.', 'code': 'project_not_shared', 'trace_id': str(uuid.uuid4())}, status=status.HTTP_404_NOT_FOUND)
+
+    from projects.version_models import ProjectSnapshot
+    snapshot = ProjectSnapshot.objects.filter(
+        project=project, version_number=values['snapshot_version'],
+    ).first()
+    if not snapshot:
+        return Response({'error': 'That saved revision is unavailable. Refresh the portal and choose another.', 'code': 'revision_not_found', 'trace_id': str(uuid.uuid4())}, status=status.HTTP_404_NOT_FOUND)
+
+    approval = ClientApproval.objects.create(
+        client=portal.client,
+        project=project,
+        snapshot=snapshot,
+        revision_number=snapshot.version_number,
+        revision_hash=snapshot.content_hash,
+        decision=values['decision'],
+        message=values.get('message', ''),
+        reviewer_name=portal.client.name,
+        reviewer_email=portal.client.email,
+    )
+    response = Response({
+        'id': str(approval.id), 'project_id': approval.project_id,
+        'snapshot_version': approval.revision_number,
+        'revision_hash': approval.revision_hash, 'decision': approval.decision,
+        'message': approval.message, 'reviewer_name': approval.reviewer_name,
+        'created_at': approval.created_at, 'trace_id': str(approval.trace_id),
+    }, status=status.HTTP_201_CREATED)
+    response['Cache-Control'] = 'no-store'
+    return response
 

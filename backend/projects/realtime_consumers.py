@@ -9,9 +9,7 @@ from datetime import datetime, timedelta
 from typing import Dict, Any, Optional
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from channels.db import database_sync_to_async
-from django.contrib.auth.models import User
 from django.core.cache import cache
-from django.db import models
 from django.utils import timezone
 
 logger = logging.getLogger('collaboration')
@@ -97,7 +95,25 @@ class CollaborationConsumer(AsyncJsonWebsocketConsumer):
     async def receive_json(self, content: Dict[str, Any]):
         """Handle incoming WebSocket messages."""
         message_type = content.get('type')
-        
+
+        edit_types = {
+            'component_lock',
+            'component_unlock',
+            'component_update',
+            'component_add',
+            'component_delete',
+        }
+        if message_type in edit_types:
+            allowed = await self.check_project_edit()
+            if not allowed:
+                await self.send_json({
+                    'type': 'error',
+                    'code': 'permission_denied',
+                    'message': 'Role cannot edit this room (revoked or view-only)',
+                    'original_type': message_type,
+                })
+                return
+
         handlers = {
             'cursor_move': self.handle_cursor_move,
             'component_lock': self.handle_component_lock,
@@ -414,6 +430,15 @@ class CollaborationConsumer(AsyncJsonWebsocketConsumer):
             'user_id': event['user_id'],
             'username': event['username'],
         })
+
+    async def workspace_access_revoked(self, event):
+        if int(event.get('user_id', -1)) != self.user.id:
+            return
+        await self.send_json({
+            'type': 'error', 'code': 'workspace_access_revoked',
+            'message': 'Workspace access was removed. Reopen the project after access is restored.',
+        })
+        await self.close(code=4003)
     
     # ==========================================
     # HELPER METHODS
@@ -421,15 +446,23 @@ class CollaborationConsumer(AsyncJsonWebsocketConsumer):
     
     @database_sync_to_async
     def check_project_access(self) -> bool:
-        """Check if user has access to the project."""
+        """Join room requires view (owner / collaborator / public)."""
         from projects.models import Project
+        from projects.object_access import can
         try:
             project = Project.objects.get(id=self.project_id)
-            return (
-                project.user == self.user or
-                self.user in project.collaborators.all() or
-                project.is_public
-            )
+            return can(self.user, project, "join_room")
+        except Project.DoesNotExist:
+            return False
+
+    @database_sync_to_async
+    def check_project_edit(self) -> bool:
+        """Canvas edits require edit_room (not public_viewer)."""
+        from projects.models import Project
+        from projects.object_access import can
+        try:
+            project = Project.objects.get(id=self.project_id)
+            return can(self.user, project, "edit_room")
         except Project.DoesNotExist:
             return False
     
@@ -686,17 +719,3 @@ class CollaborationConsumer(AsyncJsonWebsocketConsumer):
             '#BB8FCE', '#85C1E9', '#F8B500', '#00CED1',
         ]
         return colors[user_id % len(colors)]
-
-
-class CollaborationChatMessage(models.Model):
-    """Persisted chat messages for collaboration."""
-    project_id = models.IntegerField(db_index=True)
-    user = models.ForeignKey(User, on_delete=models.CASCADE)
-    message = models.TextField()
-    created_at = models.DateTimeField(auto_now_add=True)
-    
-    class Meta:
-        ordering = ['created_at']
-        indexes = [
-            models.Index(fields=['project_id', 'created_at']),
-        ]

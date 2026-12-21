@@ -130,6 +130,9 @@ describe('E2E: Signup Flow', () => {
 
   it('complete signup flow: renders form → fills all fields → submits', async () => {
     const { authAPI } = await import('@/lib/design-api');
+    const locationDescriptor = Object.getOwnPropertyDescriptor(window, 'location');
+    const assign = vi.fn();
+    Object.defineProperty(window, 'location', { configurable: true, value: { ...window.location, assign } });
     vi.mocked(authAPI.register).mockResolvedValueOnce({ access: 'tok2', refresh: 'ref2' });
     render(<SignupPage />);
     fireEvent.change(screen.getByLabelText('Username'), { target: { value: 'newuser' } });
@@ -139,8 +142,9 @@ describe('E2E: Signup Flow', () => {
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: /create account/i }));
     await waitFor(() => expect(authAPI.register).toHaveBeenCalledWith('newuser', 'newuser@example.com', 'StrongPass123!'));
-    await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/dashboard'));
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('/dashboard'));
     expect(localStorage.getItem('access_token')).toBe('tok2');
+    if (locationDescriptor) Object.defineProperty(window, 'location', locationDescriptor);
   });
 
   it('has link to login page', () => {

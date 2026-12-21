@@ -1,8 +1,10 @@
 """
 Subscriptions Tests
 """
+from datetime import timedelta
 from django.test import TestCase
 from django.contrib.auth.models import User
+from django.utils import timezone
 from subscriptions.models import SubscriptionTier, Subscription
 
 
@@ -80,7 +82,8 @@ class SubscriptionTestCase(TestCase):
         subscription = Subscription.objects.create(
             user=self.user,
             tier=self.tier,
-            status='trial'
+            status='trial',
+            trial_end_date=timezone.now() + timedelta(days=7),
         )
         self.assertTrue(subscription.is_active())
 

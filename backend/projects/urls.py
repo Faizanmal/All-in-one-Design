@@ -92,10 +92,9 @@ from .keyboard_shortcuts_views import (
     ShortcutPresetsViewSet,
     LearningModeViewSet
 )
-from .magic_resize_views import resize_presets, resize_project, resize_preview
+from .magic_resize_views import resize_presets, resize_project, resize_preview, campaign_variants, update_campaign_shared_copy
 
 router = DefaultRouter()
-router.register(r'', ProjectViewSet, basename='project')
 router.register(r'components', DesignComponentViewSet, basename='component')
 router.register(r'export-templates', ExportTemplateViewSet, basename='export-template')
 router.register(r'export-jobs', ExportJobViewSet, basename='export-job')
@@ -145,6 +144,10 @@ router.register(r'shortcuts', ShortcutsViewSet, basename='shortcuts')
 router.register(r'shortcut-presets', ShortcutPresetsViewSet, basename='shortcut-presets')
 router.register(r'shortcuts-learning', LearningModeViewSet, basename='shortcuts-learning')
 
+# Keep the catch-all project detail route last; otherwise paths such as
+# `/export-jobs/` are interpreted as a project primary key.
+router.register(r'', ProjectViewSet, basename='project')
+
 urlpatterns = [
     path('', include(router.urls)),
     # Advanced search endpoints
@@ -155,17 +158,17 @@ urlpatterns = [
     path('search-filters/', search_filters, name='search-filters'),
     
     # Advanced export endpoints
-    path('projects/<int:project_id>/export/pdf/', export_project_pdf, name='export-pdf'),
-    path('projects/<int:project_id>/export/figma/', export_project_figma, name='export-figma'),
-    path('projects/<int:project_id>/export/svg/optimized/', export_project_svg_optimized, name='export-svg-optimized'),
-    path('projects/<int:project_id>/export/social-pack/', export_social_media_pack, name='export-social-pack'),
-    path('projects/<int:project_id>/export/print-ready/', export_print_ready, name='export-print-ready'),
-    path('projects/<int:project_id>/export/template/<int:template_id>/', export_with_template, name='export-with-template'),
-    path('projects/export/batch/', batch_export_projects, name='batch-export'),
-    path('projects/export/templates/', list_export_templates, name='list-export-templates'),
-    path('projects/export/templates/create/', create_export_template, name='create-export-template'),
-    path('projects/export/templates/<int:template_id>/', delete_export_template, name='delete-export-template'),
-    path('projects/export/formats/', export_formats_info, name='export-formats-info'),
+    path('<int:project_id>/export/pdf/', export_project_pdf, name='export-pdf'),
+    path('<int:project_id>/export/figma/', export_project_figma, name='export-figma'),
+    path('<int:project_id>/export/svg/optimized/', export_project_svg_optimized, name='export-svg-optimized'),
+    path('<int:project_id>/export/social-pack/', export_social_media_pack, name='export-social-pack'),
+    path('<int:project_id>/export/print-ready/', export_print_ready, name='export-print-ready'),
+    path('<int:project_id>/export/template/<int:template_id>/', export_with_template, name='export-with-template'),
+    path('export/batch/', batch_export_projects, name='batch-export'),
+    path('export/templates/', list_export_templates, name='list-export-templates'),
+    path('export/templates/create/', create_export_template, name='create-export-template'),
+    path('export/templates/<int:template_id>/', delete_export_template, name='delete-export-template'),
+    path('export/formats/', export_formats_info, name='export-formats-info'),
     
     # Advanced search endpoints
     path('advanced-search/projects/', AdvancedProjectSearchView.as_view(), name='advanced-search-projects'),
@@ -175,9 +178,9 @@ urlpatterns = [
     path('advanced-search/global/', GlobalSearchView.as_view(), name='global-search'),
     
     # Developer handoff endpoints
-    path('projects/<int:project_id>/export-code/', export_to_code, name='export-to-code'),
-    path('projects/<int:project_id>/component-specs/', generate_component_specs, name='generate-component-specs'),
-    path('projects/<int:project_id>/design-system/', create_design_system, name='create-design-system'),
+    path('<int:project_id>/export-code/', export_to_code, name='export-to-code'),
+    path('<int:project_id>/component-specs/', generate_component_specs, name='generate-component-specs'),
+    path('<int:project_id>/design-system/', create_design_system, name='create-design-system'),
     path('code-exports/<int:export_id>/download/', download_code_export, name='download-code-export'),
     path('design-systems/<int:system_id>/export/', export_design_system, name='export-design-system'),
     
@@ -188,38 +191,66 @@ urlpatterns = [
     path('share/<str:token>/', guest_access_view, name='guest-access-view'),
     
     # Version control endpoints
-    path('projects/<int:project_id>/versions/', 
+    # Snapshot-based history has its own prefix because ProjectViewSet exposes
+    # a legacy `versions/` action for ProjectVersion records.
+    path('<int:project_id>/snapshots/',
+         ProjectVersionViewSet.as_view({'get': 'list', 'post': 'create'}),
+         name='project-snapshots'),
+    path('<int:project_id>/snapshots/<int:pk>/',
+         ProjectVersionViewSet.as_view({'get': 'retrieve'}),
+         name='project-snapshot-detail'),
+    path('<int:project_id>/snapshots/<int:pk>/restore/',
+         ProjectVersionViewSet.as_view({'post': 'restore'}),
+         name='project-snapshot-restore'),
+    path('<int:project_id>/snapshots/<int:pk>/comments/',
+         ProjectVersionViewSet.as_view({'get': 'comments', 'post': 'comments'}),
+         name='project-snapshot-comments'),
+    path('<int:project_id>/snapshots/branch/',
+         ProjectVersionViewSet.as_view({'post': 'branch'}),
+         name='project-snapshot-branch'),
+    path('<int:project_id>/snapshots/branches/',
+         ProjectVersionViewSet.as_view({'get': 'branches'}),
+         name='project-snapshot-branches'),
+    path('<int:project_id>/snapshots/diff/',
+         ProjectVersionViewSet.as_view({'post': 'diff'}),
+         name='project-snapshot-diff'),
+    path('<int:project_id>/snapshots/compare/',
+         compare_versions,
+         name='project-snapshot-compare'),
+    path('<int:project_id>/versions/',
          ProjectVersionViewSet.as_view({'get': 'list', 'post': 'create'}), 
          name='project-versions'),
-    path('projects/<int:project_id>/versions/<int:pk>/', 
+    path('<int:project_id>/versions/<int:pk>/',
          ProjectVersionViewSet.as_view({'get': 'retrieve'}), 
          name='project-version-detail'),
-    path('projects/<int:project_id>/versions/<int:pk>/restore/', 
+    path('<int:project_id>/versions/<int:pk>/restore/',
          ProjectVersionViewSet.as_view({'post': 'restore'}), 
          name='project-version-restore'),
-    path('projects/<int:project_id>/versions/<int:pk>/comments/', 
+    path('<int:project_id>/versions/<int:pk>/comments/',
          ProjectVersionViewSet.as_view({'get': 'comments', 'post': 'comments'}), 
          name='project-version-comments'),
-    path('projects/<int:project_id>/versions/branch/', 
+    path('<int:project_id>/versions/branch/',
          ProjectVersionViewSet.as_view({'post': 'branch'}), 
          name='project-version-branch'),
-    path('projects/<int:project_id>/versions/branches/', 
+    path('<int:project_id>/versions/branches/',
          ProjectVersionViewSet.as_view({'get': 'branches'}), 
          name='project-version-branches'),
-    path('projects/<int:project_id>/versions/diff/', 
+    path('<int:project_id>/versions/diff/',
          ProjectVersionViewSet.as_view({'post': 'diff'}), 
          name='project-version-diff'),
-    path('projects/<int:project_id>/versions/compare/', 
+    path('<int:project_id>/versions/compare/',
          compare_versions, 
          name='project-version-compare'),
     
     # Design Tokens endpoints
     path('tokens/bind/', bind_library_to_project, name='tokens-bind'),
     path('tokens/sync/', sync_tokens_to_project, name='tokens-sync'),
-    path('projects/<int:project_id>/tokens/analyze/', analyze_token_usage, name='tokens-analyze'),
+    path('<int:project_id>/tokens/analyze/', analyze_token_usage, name='tokens-analyze'),
     
     # Magic Resize endpoints
     path('resize/presets/', resize_presets, name='resize-presets'),
     path('resize/preview/', resize_preview, name='resize-preview'),
     path('resize/<int:project_id>/', resize_project, name='resize-project'),
+    path('<int:project_id>/campaign-variants/', campaign_variants, name='campaign-variants'),
+    path('campaign-variants/<uuid:campaign_id>/shared-copy/', update_campaign_shared_copy, name='campaign-shared-copy-update'),
 ]

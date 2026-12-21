@@ -63,6 +63,17 @@ class AIUsageQuota(models.Model):
     # Success tracking
     successful_requests = models.IntegerField(default=0)
     failed_requests = models.IntegerField(default=0)
+
+    # Opaque credit budget (abuse / cost control) — not USD
+    credits_limit = models.IntegerField(
+        default=100,
+        help_text="Monthly credit budget; -1 unlimited",
+    )
+    credits_used = models.IntegerField(default=0)
+    credits_reserved = models.IntegerField(
+        default=0,
+        help_text="Credits held by in-flight reservations",
+    )
     
     # Metadata
     created_at = models.DateTimeField(auto_now_add=True)
@@ -125,6 +136,17 @@ class AIUsageQuota(models.Model):
     def is_budget_exceeded(self) -> bool:
         """Check if budget is exceeded."""
         return self.budget_limit > 0 and self.total_cost >= self.budget_limit
+
+    @property
+    def credits_remaining(self) -> int:
+        """Opaque credits available (limit − used − reserved)."""
+        if self.credits_limit == -1:
+            return -1
+        return max(0, self.credits_limit - self.credits_used - self.credits_reserved)
+
+    @property
+    def is_credits_exhausted(self) -> bool:
+        return self.credits_limit > 0 and self.credits_remaining == 0
 
 
 class AIUsageRecord(models.Model):
@@ -352,3 +374,73 @@ class AIModelPricing(models.Model):
             cost += self.cost_per_image * images
         
         return cost.quantize(Decimal('0.0001'))
+
+
+class AICreditLedgerEntry(models.Model):
+    """
+    Idempotent credit ledger: reserve → settle | refund | cancel.
+
+    Clients may retry with the same idempotency_key without double-debit.
+    """
+    STATUS_CHOICES = (
+        ('reserved', 'Reserved'),
+        ('settled', 'Settled'),
+        ('refunded', 'Refunded'),
+        ('cancelled', 'Cancelled'),
+    )
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name='ai_credit_ledger',
+    )
+    quota = models.ForeignKey(
+        AIUsageQuota,
+        on_delete=models.CASCADE,
+        related_name='ledger_entries',
+        null=True,
+        blank=True,
+    )
+    idempotency_key = models.CharField(max_length=64)
+    request_type = models.CharField(max_length=50)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='reserved')
+
+    credits_reserved = models.IntegerField(default=0)
+    credits_settled = models.IntegerField(default=0)
+
+    # Internal estimate only — never expose raw provider USD to clients
+    estimated_cost_internal = models.DecimalField(
+        max_digits=10, decimal_places=4, default=Decimal('0')
+    )
+    settled_cost_internal = models.DecimalField(
+        max_digits=10, decimal_places=4, default=Decimal('0')
+    )
+
+    usage_record = models.ForeignKey(
+        AIUsageRecord,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='ledger_entries',
+    )
+    error_message = models.CharField(max_length=500, blank=True)
+    metadata = models.JSONField(default=dict, blank=True)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'idempotency_key'],
+                name='uniq_user_idempotency_key',
+            ),
+        ]
+        indexes = [
+            models.Index(fields=['user', 'status', '-created_at']),
+            models.Index(fields=['idempotency_key']),
+        ]
+
+    def __str__(self):
+        return f"{self.user_id}:{self.idempotency_key}:{self.status}"

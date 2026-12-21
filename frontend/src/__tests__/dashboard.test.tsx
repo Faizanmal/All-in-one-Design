@@ -1,6 +1,15 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 
+const myProjects = vi.hoisted(() => vi.fn());
+
+vi.mock('@/lib/design-api', () => ({
+  projectsAPI: {
+    myProjects,
+    create: vi.fn(),
+  },
+}));
+
 vi.mock('@/lib/auth-context', () => ({
   useAuth: () => ({
     user: { id: 1, username: 'testuser', email: 'test@example.com' },
@@ -53,6 +62,7 @@ import DashboardPage from '@/app/dashboard/page';
 describe('DashboardPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    myProjects.mockResolvedValue([]);
   });
 
   it('renders the dashboard page', () => {
@@ -69,5 +79,12 @@ describe('DashboardPage', () => {
     // Check for common dashboard elements
     const buttons = screen.getAllByRole('button');
     expect(buttons.length).toBeGreaterThanOrEqual(0);
+  });
+
+  it('guides a first-time user from an empty project list to the editable starter', async () => {
+    render(<DashboardPage />);
+    expect(await screen.findByText(/No projects yet/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Try the editable starter' })).toHaveAttribute('href', '/editor?starter=first-edit');
+    expect(screen.getByText(/works without an AI key/i)).toBeInTheDocument();
   });
 });

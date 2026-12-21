@@ -49,6 +49,16 @@ export interface TeamInvitation {
   expires_at: string;
 }
 
+export type WorkspaceRole = 'owner' | 'admin' | 'editor' | 'commenter' | 'viewer';
+export interface Workspace {
+  id: string; name: string; slug: string; personal: boolean; max_members: number;
+  member_count: number; my_role: WorkspaceRole; owner: { id: number; username: string; email: string };
+}
+export interface WorkspaceMember {
+  id: number; role: Exclude<WorkspaceRole, 'owner'> | 'owner'; is_active: boolean;
+  user: { id: number; username: string; email: string };
+}
+
 export interface Comment {
   id: number;
   user: {
@@ -202,3 +212,13 @@ class TeamsAPI {
 }
 
 export const teamsAPI = new TeamsAPI();
+
+/** Workspace endpoints are the canonical tenant API; the older Team endpoints remain compatible. */
+export const workspacesAPI = {
+  list: async (): Promise<Workspace[]> => (await api.get('/v1/teams/workspaces/')).data,
+  create: async (name: string, max_members = 10): Promise<Workspace> => (await api.post('/v1/teams/workspaces/', { name, max_members })).data,
+  members: async (id: string): Promise<WorkspaceMember[]> => (await api.get(`/v1/teams/workspaces/${id}/members/`)).data,
+  invite: async (id: string, email: string, role: Exclude<WorkspaceRole, 'owner'>): Promise<{ id: number; token: string; email: string; role: string; expires_at: string }> => (await api.post(`/v1/teams/workspaces/${id}/invite/`, { email, role })).data,
+  acceptInvite: async (id: string, token: string): Promise<{ status: string; workspace_id: string }> => (await api.post(`/v1/teams/workspace-invitations/${id}/accept/`, { token })).data,
+  remove: async (id: string, user_id: number): Promise<void> => { await api.post(`/v1/teams/workspaces/${id}/remove_member/`, { user_id }); },
+};

@@ -41,7 +41,7 @@ def readiness_check(request):
         'cache': False,
     }
     errors = []
-    
+
     # Check database connection
     try:
         with connection.cursor() as cursor:
@@ -49,7 +49,7 @@ def readiness_check(request):
             checks['database'] = True
     except Exception as e:
         errors.append(f'Database: {str(e)}')
-    
+
     # Check Redis/cache connection
     try:
         cache.set('health_check', 'ok', 10)
@@ -59,11 +59,11 @@ def readiness_check(request):
             errors.append('Cache: Unable to read/write')
     except Exception as e:
         errors.append(f'Cache: {str(e)}')
-    
+
     # Determine overall status
     all_healthy = all(checks.values())
     status_code = 200 if all_healthy else 503
-    
+
     return JsonResponse({
         'status': 'ready' if all_healthy else 'not_ready',
         'checks': checks,
@@ -100,7 +100,7 @@ def detailed_health_check(request):
     checks = {}
     latencies = {}
     errors = []
-    
+
     # Check database
     try:
         start = time.time()
@@ -111,7 +111,7 @@ def detailed_health_check(request):
     except Exception as e:
         checks['database'] = False
         errors.append(f'Database: {str(e)}')
-    
+
     # Check Redis/cache
     try:
         start = time.time()
@@ -125,14 +125,14 @@ def detailed_health_check(request):
     except Exception as e:
         checks['cache'] = False
         errors.append(f'Cache: {str(e)}')
-    
+
     # Check Celery workers
     try:
         from backend.celery import app as celery_app
-        
+
         inspector = celery_app.control.inspect()
         active_workers = inspector.active()
-        
+
         if active_workers:
             checks['celery'] = True
             checks['celery_workers'] = len(active_workers)
@@ -144,11 +144,11 @@ def detailed_health_check(request):
         checks['celery'] = False
         checks['celery_workers'] = 0
         errors.append(f'Celery: {str(e)}')
-    
+
     # System metrics
     try:
         process = psutil.Process(os.getpid())
-        
+
         system_metrics = {
             'cpu_percent': psutil.cpu_percent(interval=0.1),
             'memory': {
@@ -169,33 +169,50 @@ def detailed_health_check(request):
         }
     except Exception as e:
         system_metrics = {'error': str(e)}
-    
-    # Check AI services
-    ai_services = {}
-    
-    openai_key = getattr(settings, 'OPENAI_API_KEY', os.getenv('OPENAI_API_KEY'))
-    groq_key = getattr(settings, 'GROQ_API_KEY', os.getenv('GROQ_API_KEY'))
-    
-    ai_services['openai'] = 'configured' if openai_key and openai_key.startswith('sk-') else 'not_configured'
-    ai_services['groq'] = 'configured' if groq_key and groq_key.startswith('gsk') else 'not_configured'
-    
-    # Check Stripe
-    stripe_key = getattr(settings, 'STRIPE_SECRET_KEY', os.getenv('STRIPE_SECRET_KEY'))
-    checks['stripe'] = 'configured' if stripe_key and stripe_key.startswith('sk_') else 'not_configured'
-    
+
+    # Provider presence only — never echo key material
+    def _configured(value: str | None, prefixes: tuple[str, ...]) -> str:
+        if not value:
+            return 'not_configured'
+        return 'configured' if any(value.startswith(p) for p in prefixes) else 'not_configured'
+
+    openai_key = getattr(settings, 'OPENAI_API_KEY', None) or os.getenv('OPENAI_API_KEY')
+    groq_key = getattr(settings, 'GROQ_API_KEY', None) or os.getenv('GROQ_API_KEY')
+    stripe_key = getattr(settings, 'STRIPE_SECRET_KEY', None) or os.getenv('STRIPE_SECRET_KEY')
+    ai_services = {
+        'openai': _configured(openai_key, ('sk-',)),
+        'groq': _configured(groq_key, ('gsk',)),
+    }
+    checks['stripe'] = _configured(stripe_key, ('sk_',))
+
     # Overall health
     critical_checks = ['database', 'cache']
     all_healthy = all(checks.get(c, False) for c in critical_checks)
-    
-    return JsonResponse({
+
+    # Public payload: no DEBUG flag, no host metrics, no exception strings in prod
+    is_privileged = bool(
+        getattr(request, 'user', None)
+        and request.user.is_authenticated
+        and request.user.is_staff
+    )
+    payload = {
         'status': 'healthy' if all_healthy else 'degraded',
         'version': VERSION,
         'environment': os.getenv('ENVIRONMENT', 'development'),
-        'debug': settings.DEBUG,
-        'checks': checks,
-        'latencies_ms': latencies,
-        'system': system_metrics,
+        'checks': {
+            'database': checks.get('database'),
+            'cache': checks.get('cache'),
+            'celery': checks.get('celery'),
+        },
         'ai_services': ai_services,
-        'errors': errors if errors else None,
-        'timestamp': time.time()
-    }, status=200 if all_healthy else 503)
+        'timestamp': time.time(),
+        'trace_id': request.headers.get('X-Request-ID') or '',
+    }
+    if settings.DEBUG or is_privileged:
+        payload['debug'] = settings.DEBUG
+        payload['latencies_ms'] = latencies
+        payload['system'] = system_metrics
+        payload['checks'] = checks
+        payload['errors'] = errors if errors else None
+
+    return JsonResponse(payload, status=200 if all_healthy else 503)

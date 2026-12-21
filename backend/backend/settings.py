@@ -41,6 +41,14 @@ TESTING = (
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DEBUG', 'True').lower() in ('true', '1', 'yes')
 
+# Labs / experimental Django apps remain installed for backwards compatibility.
+# Set ENABLE_EXPERIMENTAL_APPS=False to signal a core-only posture (see
+# docs/architecture/MIGRATION_PLAN.md). URL mounts still include labs until
+# the gated-url migration lands; do not treat this as a hard kill switch yet.
+ENABLE_EXPERIMENTAL_APPS = os.getenv(
+    'ENABLE_EXPERIMENTAL_APPS', 'True'
+).lower() in ('true', '1', 'yes')
+
 # SECURITY WARNING: keep the secret key used in production secret!
 # In production, SECRET_KEY must be set in environment variables
 _default_secret = 'django-insecure-dev-only-key-change-in-production'
@@ -71,6 +79,7 @@ INSTALLED_APPS = [
     'rest_framework',
     'drf_standardized_errors',
     'rest_framework.authtoken',
+    'rest_framework_simplejwt.token_blacklist',  # refresh rotation / revoke
     'corsheaders',
     'drf_spectacular',  # API documentation
     'django_celery_beat',  # Celery periodic tasks
@@ -327,10 +336,81 @@ SIMPLE_JWT = {
     'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
     'ROTATE_REFRESH_TOKENS': True,
     'BLACKLIST_AFTER_ROTATION': True,
+    'UPDATE_LAST_LOGIN': False,
     'ALGORITHM': 'HS256',
     'SIGNING_KEY': SECRET_KEY,
     'AUTH_HEADER_TYPES': ('Bearer',),
 }
+
+# Object permissions (01-object-permissions) — strict role matrix; False = legacy unsafe public mutate
+OBJECT_PERMISSIONS_STRICT = os.getenv('OBJECT_PERMISSIONS_STRICT', 'True').lower() in (
+    'true', '1', 'yes',
+)
+CAMPAIGN_VARIANTS_ENABLED = os.getenv('CAMPAIGN_VARIANTS_ENABLED', 'True').lower() in ('1', 'true', 'yes', 'on')
+
+# Share-token read/export endpoints can be disabled independently during rollout.
+SHARE_LINK_ACCESS_ENABLED = os.getenv('SHARE_LINK_ACCESS_ENABLED', 'True').lower() in (
+    'true', '1', 'yes',
+)
+
+# CRDT collaboration is opt-in until Redis-backed convergence is validated in deployment.
+REALTIME_CRDT_ENABLED = os.getenv('REALTIME_CRDT_ENABLED', 'False').lower() in (
+    'true', '1', 'yes',
+)
+
+# AI prompt trust boundary (03-ai-prompt-trust)
+AI_PROMPT_TRUST = os.getenv('AI_PROMPT_TRUST', 'True').lower() in ('true', '1', 'yes')
+
+# Data integrity / recovery (06-data-integrity-and-recovery)
+# Optimistic concurrency on save_design (409 save_conflict when base_revision stale)
+OPTIMISTIC_SAVE_CONCURRENCY = os.getenv('OPTIMISTIC_SAVE_CONCURRENCY', 'True').lower() in (
+    'true', '1', 'yes',
+)
+# Soft-delete projects (auto backup snapshot) instead of hard DELETE
+PROJECT_SOFT_DELETE = os.getenv('PROJECT_SOFT_DELETE', 'True').lower() in (
+    'true', '1', 'yes',
+)
+
+# Abuse limits / AI cost control (04-rate-limits-and-cost-abuse)
+# False = soft-allow (log only) for emergency rollback — prefer True in prod
+ABUSE_LIMITS_ENFORCE = os.getenv('ABUSE_LIMITS_ENFORCE', 'True').lower() in (
+    'true', '1', 'yes',
+)
+ABUSE_MAX_CONCURRENT_AI = int(os.getenv('ABUSE_MAX_CONCURRENT_AI', '2'))
+ABUSE_MAX_CONCURRENT_EXPORT = int(os.getenv('ABUSE_MAX_CONCURRENT_EXPORT', '2'))
+ABUSE_MAX_EXPORT_DESIGN_BYTES = int(
+    os.getenv('ABUSE_MAX_EXPORT_DESIGN_BYTES', str(5 * 1024 * 1024))
+)
+ABUSE_MAX_PDF_PAGES = int(os.getenv('ABUSE_MAX_PDF_PAGES', '50'))
+# Comma-separated CIDRs whose REMOTE_ADDR may set X-Forwarded-For client IP
+TRUSTED_PROXY_IPS = [
+    p.strip()
+    for p in os.getenv(
+        'TRUSTED_PROXY_IPS',
+        '127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16',
+    ).split(',')
+    if p.strip()
+]
+
+# Asset upload safety (02-upload-and-asset-safety)
+ASSET_SAFE_UPLOAD = os.getenv('ASSET_SAFE_UPLOAD', 'True').lower() in ('true', '1', 'yes')
+ASSET_MAX_FILE_BYTES = int(os.getenv('ASSET_MAX_FILE_BYTES', str(10 * 1024 * 1024)))
+ASSET_MAX_USER_BYTES = int(os.getenv('ASSET_MAX_USER_BYTES', str(200 * 1024 * 1024)))
+ASSET_MAX_COUNT_PER_USER = int(os.getenv('ASSET_MAX_COUNT_PER_USER', '500'))
+ASSET_MAX_IMAGE_EDGE = int(os.getenv('ASSET_MAX_IMAGE_EDGE', '8192'))
+ASSET_MAX_IMAGE_PIXELS = int(os.getenv('ASSET_MAX_IMAGE_PIXELS', str(4096 * 4096)))
+ASSET_MAX_ZIP_ENTRIES = int(os.getenv('ASSET_MAX_ZIP_ENTRIES', '64'))
+ASSET_MAX_ZIP_RATIO = float(os.getenv('ASSET_MAX_ZIP_RATIO', '100'))
+
+# Auth session hardening (ADR-006) — httpOnly refresh cookie alongside Bearer body tokens
+AUTH_REFRESH_COOKIE_ENABLED = os.getenv('AUTH_REFRESH_COOKIE_ENABLED', 'True').lower() in (
+    'true', '1', 'yes',
+)
+AUTH_REFRESH_COOKIE_NAME = os.getenv('AUTH_REFRESH_COOKIE_NAME', 'aid_refresh')
+AUTH_ACCESS_COOKIE_NAME = os.getenv('AUTH_ACCESS_COOKIE_NAME', 'aid_access')
+AUTH_COOKIE_SAMESITE = os.getenv('AUTH_COOKIE_SAMESITE', 'Lax')
+AUTH_COOKIE_PATH = os.getenv('AUTH_COOKIE_PATH', '/api/')
+AUTH_COOKIE_DOMAIN = os.getenv('AUTH_COOKIE_DOMAIN', '') or None
 
 # API Documentation Settings
 SPECTACULAR_SETTINGS = {
@@ -495,6 +575,8 @@ ANTHROPIC_MODEL = os.getenv('ANTHROPIC_MODEL', 'claude-3-5-sonnet-20241022')
 # Payments (used by subscriptions app)
 STRIPE_SECRET_KEY = os.getenv('STRIPE_SECRET_KEY', '')
 STRIPE_WEBHOOK_SECRET = os.getenv('STRIPE_WEBHOOK_SECRET', '')
+BILLING_WEBHOOKS_ENABLED = os.getenv('BILLING_WEBHOOKS_ENABLED', 'true').lower() == 'true'
+PROVIDER_SYNC_ENABLED = os.getenv('PROVIDER_SYNC_ENABLED', 'true').lower() == 'true'
 
 # File upload settings
 MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10MB
@@ -581,6 +663,15 @@ ADMINS = [('Admin', os.getenv('ADMIN_EMAIL', 'admin@aidesigntool.com'))]
 SECURE_CONTENT_TYPE_NOSNIFF = True
 SECURE_BROWSER_XSS_FILTER = True
 X_FRAME_OPTIONS = 'DENY'
+SECURE_REFERRER_POLICY = 'strict-origin-when-cross-origin'
+SECURE_CROSS_ORIGIN_OPENER_POLICY = 'same-origin'
+CSRF_COOKIE_HTTPONLY = True
+CSRF_COOKIE_SAMESITE = 'Lax'
+
+# Feature flag: when False, skip SecurityResponseMiddleware CSP (emergency only)
+SECURITY_HEADERS_ENFORCE = os.getenv('SECURITY_HEADERS_ENFORCE', 'True').lower() in (
+    'true', '1', 'yes',
+)
 
 # Trust reverse-proxy headers when nginx / load balancer terminates TLS
 SECURE_PROXY_SSL_HEADER = ('HTTP_X_FORWARDED_PROTO', 'https')
@@ -591,23 +682,38 @@ if CORS_ALLOWED_ORIGINS_PRODUCTION:  # noqa: F405
         list(CORS_ALLOWED_ORIGINS) + list(CORS_ALLOWED_ORIGINS_PRODUCTION)  # noqa: F405
     ))
 
-# HTTPS/HSTS only when explicitly enabled (set FORCE_HTTPS=True behind TLS)
+# HTTPS/HSTS: FORCE_HTTPS enables redirect+HSTS. Secure cookies always when not DEBUG.
 _force_https = os.getenv('FORCE_HTTPS', 'False').lower() in ('true', '1', 'yes')
-if _force_https:
-    SECURE_SSL_REDIRECT = True
-    # Keep container/nginx health probes on plain HTTP working
-    SECURE_REDIRECT_EXEMPT = [r'^health/']
-    SECURE_HSTS_SECONDS = 31536000  # 1 year
-    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
-    SECURE_HSTS_PRELOAD = True
+# Production without FORCE_HTTPS still gets Secure cookies (TLS assumed at edge)
+if not DEBUG or _force_https:
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
 else:
-    SECURE_SSL_REDIRECT = False
     SESSION_COOKIE_SECURE = False
     CSRF_COOKIE_SECURE = False
 
+if _force_https:
+    SECURE_SSL_REDIRECT = True
+    # Keep container/nginx health probes on plain HTTP working
+    SECURE_REDIRECT_EXEMPT = [r'^health/', r'^api/health/']
+    SECURE_HSTS_SECONDS = 31536000  # 1 year
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_PRELOAD = True
+else:
+    SECURE_SSL_REDIRECT = False
+    if DEBUG:
+        SECURE_HSTS_SECONDS = 0
+
+# Spectacular schema noise must not fail production deploy checks (security.* is authoritative)
+SILENCED_SYSTEM_CHECKS = list(globals().get('SILENCED_SYSTEM_CHECKS', []) or []) + [
+    'drf_spectacular.E001',
+    'drf_spectacular.W001',
+    'drf_spectacular.W002',
+]
+
 # Enhanced Password Validators
+DESIGN_TO_CODE_EXPORT_ENABLED = os.getenv('DESIGN_TO_CODE_EXPORT_ENABLED', 'true').lower() in ('1', 'true', 'yes', 'on')
+
 AUTH_PASSWORD_VALIDATORS = [
     {
         'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator',

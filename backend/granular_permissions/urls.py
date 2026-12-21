@@ -4,7 +4,8 @@ from .views import (
     RoleViewSet, PermissionViewSet, UserRoleViewSet,
     ProjectPermissionViewSet, PagePermissionViewSet,
     BranchProtectionViewSet, AccessLogViewSet, ShareLinkViewSet,
-    PermissionCheckView, EffectivePermissionsView, ValidateShareLinkView
+    PermissionCheckView, EffectivePermissionsView, ValidateShareLinkView,
+    SharedProjectAccessView
 )
 
 router = DefaultRouter()
@@ -22,4 +23,6 @@ urlpatterns = [
     path('check/', PermissionCheckView.as_view(), name='permission-check'),
     path('effective/', EffectivePermissionsView.as_view(), name='effective-permissions'),
     path('validate-link/', ValidateShareLinkView.as_view(), name='validate-share-link'),
+    path('shared/<str:token>/', SharedProjectAccessView.as_view(), name='shared-project'),
+    path('shared/<str:token>/export/<str:export_format>/', SharedProjectAccessView.as_view(), name='shared-project-export'),
 ]

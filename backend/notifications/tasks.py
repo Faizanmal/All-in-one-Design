@@ -2,14 +2,16 @@ import hmac
 import hashlib
 import json
 import requests
+import time
 from celery import shared_task
 from django.utils import timezone
 from django.contrib.auth.models import User
 from .models import Webhook, WebhookDelivery
+from .webhook_security import signature_v1
 
 
 @shared_task(bind=True, max_retries=3)
-def send_webhook(self, webhook_id, event_type, payload):
+def send_webhook(self, webhook_id, event_type, payload, delivery_id=None):
     """
     Send webhook to external URL
     """
@@ -18,21 +20,33 @@ def send_webhook(self, webhook_id, event_type, payload):
     except Webhook.DoesNotExist:
         return {'status': 'error', 'message': 'Webhook not found or inactive'}
 
-    # Create delivery record
-    delivery = WebhookDelivery.objects.create(
-        webhook=webhook,
-        event_type=event_type,
-        payload=payload,
-        status='pending'
-    )
+    # Retry the same logical delivery with its original id. Consumers can then
+    # reject a retry if an earlier attempt arrived but its response was lost.
+    if delivery_id:
+        try:
+            delivery = WebhookDelivery.objects.get(id=delivery_id, webhook=webhook)
+        except WebhookDelivery.DoesNotExist:
+            return {'status': 'error', 'message': 'Delivery not found'}
+        delivery.status = 'pending'
+        delivery.save(update_fields=['status'])
+    else:
+        delivery = WebhookDelivery.objects.create(
+            webhook=webhook,
+            event_type=event_type,
+            payload=payload,
+            status='pending'
+        )
 
     try:
         # Prepare request
+        timestamp = str(int(time.time()))
+        payload_json = json.dumps(payload, separators=(',', ':')).encode('utf-8')
         headers = {
             'Content-Type': 'application/json',
             'User-Agent': 'DesignPlatform-Webhook/1.0',
             'X-Webhook-Event': event_type,
             'X-Webhook-Delivery': str(delivery.id),
+            'X-Webhook-Timestamp': timestamp,
         }
         
         # Add custom headers
@@ -41,18 +55,22 @@ def send_webhook(self, webhook_id, event_type, payload):
         
         # Add HMAC signature if secret key is set
         if webhook.secret_key:
-            payload_json = json.dumps(payload)
+            # Keep the original signature header for existing consumers during
+            # migration. New consumers should verify the bound v1 signature.
             signature = hmac.new(
                 webhook.secret_key.encode(),
-                payload_json.encode(),
+                json.dumps(payload).encode(),
                 hashlib.sha256
             ).hexdigest()
             headers['X-Webhook-Signature'] = f'sha256={signature}'
+            headers['X-Webhook-Signature-V1'] = signature_v1(
+                webhook.secret_key, timestamp, delivery.id, event_type, payload_json,
+            )
         
         # Send request
         response = requests.post(
             webhook.url,
-            json=payload,
+            data=payload_json,
             headers=headers,
             timeout=30
         )
@@ -99,7 +117,10 @@ def send_webhook(self, webhook_id, event_type, payload):
         if self.request.retries < self.max_retries:
             delivery.status = 'retrying'
             delivery.save()
-            raise self.retry(exc=exc, countdown=60 * (2 ** self.request.retries))
+            raise self.retry(
+                exc=exc, countdown=60 * (2 ** self.request.retries),
+                args=[webhook_id, event_type, payload, delivery.id],
+            )
         
         return {
             'status': 'error',

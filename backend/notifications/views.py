@@ -75,6 +75,8 @@ class WebhookViewSet(viewsets.ModelViewSet):
         """Send a test webhook"""
         webhook = self.get_object()
         from .tasks import send_webhook
+        from kombu.exceptions import OperationalError
+        import uuid
         
         test_payload = {
             'event': 'webhook.test',
@@ -85,7 +87,16 @@ class WebhookViewSet(viewsets.ModelViewSet):
         }
         
         # Send webhook asynchronously
-        send_webhook.delay(webhook.id, 'webhook.test', test_payload)
+        try:
+            send_webhook.delay(webhook.id, 'webhook.test', test_payload)
+        except OperationalError:
+            trace_id = str(uuid.uuid4())
+            return Response({
+                'code': 'webhook_queue_unavailable',
+                'detail': 'The delivery queue is unavailable. Retry when workers are connected.',
+                'retryable': True,
+                'trace_id': trace_id,
+            }, status=503)
         
         return Response({
             'message': 'Test webhook queued for delivery',

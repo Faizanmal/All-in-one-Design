@@ -30,7 +30,8 @@ class AIDesignService:
                                     style: str = 'modern', color_scheme: List[str] = None,
                                     user=None, canvas_width: int = None,
                                     canvas_height: int = None,
-                                    placement_strategy: str = None) -> Dict:
+                                    placement_strategy: str = None,
+                                    request_record: AIGenerationRequest = None) -> Dict:
         """
         Generate a complete layout from a text prompt.
         
@@ -48,14 +49,19 @@ class AIDesignService:
             Dict with design JSON structure
         """
         # Create tracking record
-        ai_request = AIGenerationRequest.objects.create(
-            user=user,
-            request_type='layout',
-            prompt=prompt,
-            parameters={'design_type': design_type},
-            status='processing',
-            model_used='enhanced_generation_engine_v1'
-        )
+        ai_request = request_record
+        if ai_request is None and user is not None:
+            ai_request = AIGenerationRequest.objects.create(
+                user=user,
+                request_type='layout',
+                prompt=prompt,
+                parameters={'design_type': design_type},
+                status='processing',
+                model_used='enhanced_generation_engine_v1'
+            )
+        if request_record is not None and request_record.status != 'processing':
+            request_record.status = 'processing'
+            request_record.save(update_fields=['status'])
         
         try:
             # Map design_type to category
@@ -99,21 +105,33 @@ class AIDesignService:
             engine = get_generation_engine()
             result = engine.generate_design(config)
             
+            metadata = (result or {}).get('metadata') or {}
+            if metadata.get('status') == 'fallback':
+                if ai_request is not None:
+                    ai_request.status = 'failed'
+                    ai_request.error_message = metadata.get('message') or 'AI generation unavailable'
+                    ai_request.result = result
+                    ai_request.tokens_used = 0
+                    ai_request.save()
+                return result
+
             logger.debug("Enhanced generation successful")
             
             # Update tracking
-            ai_request.status = 'completed'
-            ai_request.result = result
-            # Approximation since engine handles client
-            ai_request.tokens_used = 0 
-            ai_request.save()
+            if ai_request is not None:
+                ai_request.status = 'completed'
+                ai_request.result = result
+                # Approximation since engine handles client
+                ai_request.tokens_used = 0
+                ai_request.save()
             
             return result
             
         except Exception as e:
-            ai_request.status = 'failed'
-            ai_request.error_message = str(e)
-            ai_request.save()
+            if ai_request is not None:
+                ai_request.status = 'failed'
+                ai_request.error_message = str(e)
+                ai_request.save()
             raise
     
     # Legacy method kept but not used for layout generation
@@ -125,7 +143,7 @@ class AIDesignService:
     def generate_logo(self, company_name: str, industry: str = '', 
                      style: str = 'modern', colors: List[str] = None, 
                      user=None, canvas_width: int = 1024,
-                     canvas_height: int = 1024) -> Dict:
+                     canvas_height: int = 1024, vision: str = '') -> Dict:
         """
         Generate logo variations using AI.
         
@@ -143,7 +161,9 @@ class AIDesignService:
         """
         industry_str = f"in the {industry} industry" if industry else ""
         
-        prompt = f"""Create a logo for company '{company_name}' {industry_str}. Company name for wordmark: {company_name}."""
+        prompt = f"""Create a logo for company '{company_name}' {industry_str}. Company name for wordmark: {company_name}.
+Style direction: {style}.
+Additional brand vision: {vision.strip() or 'None provided'}."""
         
         return self.generate_layout_from_prompt(
             prompt=prompt, 
@@ -224,8 +244,8 @@ class AIDesignService:
         )
         return result.get('fonts', [])
     
-    def refine_design(self, current_design: Dict, refinement_instruction: str, 
-                     user=None) -> Dict:
+    def refine_design(self, current_design: Dict, refinement_instruction: str,
+                     user=None, target_ids=None) -> Dict:
         """
         Refine existing design based on user instructions.
         
@@ -247,20 +267,37 @@ class AIDesignService:
         )
         
         try:
+            model_design = current_design
+            if target_ids is not None:
+                from .structured_design import prepare_targeted_regeneration
+                model_design = prepare_targeted_regeneration(current_design, target_ids)
+                model_design.pop('_target_ids', None)
+                model_design.pop('_preserved_protected_ids', None)
+
             result = self.gateway.generate_json_response(
                 system_prompt=(
                     'You are an expert designer. '
                     'You will receive a current design and instructions to refine it. '
                     'Return the updated design as JSON, maintaining the same structure '
-                    'but incorporating the requested changes.'
+                    'but incorporating the requested changes. Never return executable code, '
+                    'scripts, tool calls, or unsafe URL schemes. '
+                    + ('Only edit the supplied target elements, keep their ids, and return '
+                       'a JSON object with a components array. Do not invent other elements.'
+                       if target_ids is not None else '')
                 ),
                 user_prompt=(
-                    f'Current design:\n{json.dumps(current_design, indent=2)}\n\n'
+                    f'Current design:\n{json.dumps(model_design, indent=2)}\n\n'
                     f'Refinement instruction: {refinement_instruction}\n\n'
                     'Please return the refined design as JSON.'
                 ),
                 temperature=0.6,
             )
+
+            if target_ids is not None:
+                from .prompt_trust import validate_ai_design_payload
+                from .structured_design import merge_targeted_regeneration
+                trusted = validate_ai_design_payload(result)
+                result = merge_targeted_regeneration(current_design, trusted, target_ids)
             
             ai_request.status = 'completed'
             ai_request.result = result

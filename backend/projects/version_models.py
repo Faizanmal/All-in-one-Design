@@ -10,6 +10,8 @@ import json
 import hashlib
 from typing import Dict, Any, List, Optional
 
+_UNSET = object()
+
 
 class ProjectSnapshot(models.Model):
     """
@@ -221,138 +223,138 @@ class VersionService:
         change_type: str = 'manual',
         branch_name: str = 'main',
         parent_snapshot: Optional[ProjectSnapshot] = None,
+        design_data=_UNSET,
+        canvas_settings: Optional[Dict[str, Any]] = None,
     ) -> ProjectSnapshot:
         """
         Create a new snapshot of the current project state.
         """
-        from projects.models import DesignComponent
-        
-        # Get next version number
-        last_snapshot = self.project.snapshots.order_by('-version_number').first()
-        next_version = (last_snapshot.version_number + 1) if last_snapshot else 1
-        
-        # Mark previous head as not head
-        self.project.snapshots.filter(
-            branch_name=branch_name,
-            is_branch_head=True
-        ).update(is_branch_head=False)
-        
-        # Get current design data
-        components = DesignComponent.objects.filter(project=self.project)
-        components_data = [
-            {
-                'id': str(c.id),
-                'type': c.component_type,
-                'properties': c.properties,
-                'z_index': c.z_index,
-                'ai_generated': c.ai_generated,
+        from projects.models import DesignComponent, Project
+
+        with transaction.atomic():
+            self.project = Project.objects.select_for_update().get(pk=self.project.pk)
+            last_snapshot = self.project.snapshots.order_by('-version_number').first()
+            next_version = (last_snapshot.version_number + 1) if last_snapshot else 1
+            previous_head = self.project.snapshots.filter(
+                branch_name=branch_name, is_branch_head=True,
+            ).first()
+
+            if design_data is _UNSET:
+                components = DesignComponent.objects.filter(project=self.project)
+                components_data = [
+                    {
+                        'id': str(c.id), 'type': c.component_type,
+                        'properties': c.properties, 'z_index': c.z_index,
+                        'ai_generated': c.ai_generated,
+                    }
+                    for c in components
+                ]
+                snapshot_data = {
+                    'format': 'editable-project-snapshot-v1',
+                    'project_design': self.project.design_data,
+                    'components': components_data,
+                    'project_settings': {
+                        'name': self.project.name,
+                        'description': self.project.description,
+                        'project_type': self.project.project_type,
+                    },
+                    'ai_metadata': {
+                        'prompt': self.project.ai_prompt,
+                        'color_palette': self.project.color_palette,
+                        'suggested_fonts': self.project.suggested_fonts,
+                    },
+                }
+                count = len(self.project.design_data.get('objects', [])) if isinstance(self.project.design_data, dict) and isinstance(self.project.design_data.get('objects'), list) else len(components_data)
+            else:
+                snapshot_data = json.loads(json.dumps(design_data))
+                count = len(snapshot_data.get('project_design', {}).get('objects', [])) if isinstance(snapshot_data, dict) and isinstance(snapshot_data.get('project_design'), dict) else len(snapshot_data.get('components', [])) if isinstance(snapshot_data, dict) else 0
+
+            settings_snapshot = canvas_settings or {
+                'width': self.project.canvas_width,
+                'height': self.project.canvas_height,
+                'background': self.project.canvas_background,
             }
-            for c in components
-        ]
-        
-        design_data = {
-            'components': components_data,
-            'project_settings': {
-                'name': self.project.name,
-                'description': self.project.description,
-                'project_type': self.project.project_type,
-            },
-            'ai_metadata': {
-                'prompt': self.project.ai_prompt,
-                'color_palette': self.project.color_palette,
-                'suggested_fonts': self.project.suggested_fonts,
-            }
-        }
-        
-        canvas_settings = {
-            'width': self.project.canvas_width,
-            'height': self.project.canvas_height,
-            'background': self.project.canvas_background,
-        }
-        
-        # Auto-generate change summary if not provided
-        if not change_summary and last_snapshot:
-            change_summary = self._generate_change_summary(
-                last_snapshot.design_data,
-                design_data
+            if not change_summary and last_snapshot:
+                change_summary = self._generate_change_summary(last_snapshot.design_data, snapshot_data)
+
+            if previous_head:
+                previous_head.is_branch_head = False
+                previous_head.save(update_fields=['is_branch_head'])
+            return ProjectSnapshot.objects.create(
+                project=self.project,
+                version_number=next_version,
+                version_label=label,
+                design_data=snapshot_data,
+                canvas_settings=settings_snapshot,
+                components_count=count,
+                change_summary=change_summary,
+                change_type=change_type,
+                created_by=user,
+                parent_snapshot=parent_snapshot or previous_head or last_snapshot,
+                branch_name=branch_name,
+                is_branch_head=True,
             )
-        
-        snapshot = ProjectSnapshot.objects.create(
-            project=self.project,
-            version_number=next_version,
-            version_label=label,
-            design_data=design_data,
-            canvas_settings=canvas_settings,
-            components_count=len(components_data),
-            change_summary=change_summary,
-            change_type=change_type,
-            created_by=user,
-            parent_snapshot=parent_snapshot or last_snapshot,
-            branch_name=branch_name,
-            is_branch_head=True,
-        )
-        
-        return snapshot
     
     def restore_snapshot(
         self,
         snapshot: ProjectSnapshot,
         user: User,
         create_backup: bool = True
-    ) -> ProjectSnapshot:
+    ) -> tuple[ProjectSnapshot, ProjectSnapshot]:
         """
         Restore project to a previous snapshot state.
         Returns the new snapshot created after restore.
         """
-        from projects.models import DesignComponent
+        from projects.models import Project
+
+        if snapshot.project_id != self.project.pk:
+            raise ValueError('Snapshot does not belong to this project')
+        if not isinstance(snapshot.design_data, dict) or 'project_design' not in snapshot.design_data:
+            raise ValueError('This legacy snapshot has no editable canvas data and cannot be restored safely')
+        from projects.design_schema import DesignDataError, validate_design_data
+        try:
+            validate_design_data(snapshot.design_data['project_design'])
+        except DesignDataError as exc:
+            raise ValueError('This snapshot contains invalid editable canvas data and cannot be restored safely') from exc
         
         with transaction.atomic():
+            self.project = Project.objects.select_for_update().get(pk=self.project.pk)
             # Optionally create backup of current state
-            if create_backup:
-                self.create_snapshot(
-                    user=user,
-                    label=f"Before restore to v{snapshot.version_number}",
-                    change_type='auto',
-                    change_summary=f"Auto-backup before restoring to version {snapshot.version_number}"
-                )
-            
-            # Clear current components
-            DesignComponent.objects.filter(project=self.project).delete()
-            
-            # Restore components from snapshot
-            components_data = snapshot.design_data.get('components', [])
-            for comp_data in components_data:
-                DesignComponent.objects.create(
-                    project=self.project,
-                    component_type=comp_data['type'],
-                    properties=comp_data['properties'],
-                    z_index=comp_data.get('z_index', 0),
-                    ai_generated=comp_data.get('ai_generated', False),
-                )
-            
-            # Restore canvas settings
+            # Keep the current revision in history even when older clients submit
+            # create_backup=false; redo must always remain possible.
+            backup_snapshot = self.create_snapshot(
+                user=user,
+                label=f"Before restore to v{snapshot.version_number}",
+                change_type='auto',
+                change_summary=f"Auto-backup before restoring to version {snapshot.version_number}",
+                branch_name=snapshot.branch_name,
+            )
+
+            self.project.design_data = snapshot.design_data['project_design']
             canvas = snapshot.canvas_settings
             self.project.canvas_width = canvas.get('width', self.project.canvas_width)
             self.project.canvas_height = canvas.get('height', self.project.canvas_height)
             self.project.canvas_background = canvas.get('background', self.project.canvas_background)
-            
-            # Restore AI metadata
+            project_settings = snapshot.design_data.get('project_settings', {})
+            self.project.name = project_settings.get('name', self.project.name)
+            self.project.description = project_settings.get('description', self.project.description)
+            self.project.project_type = project_settings.get('project_type', self.project.project_type)
             ai_meta = snapshot.design_data.get('ai_metadata', {})
             self.project.ai_prompt = ai_meta.get('prompt', '')
             self.project.color_palette = ai_meta.get('color_palette', [])
             self.project.suggested_fonts = ai_meta.get('suggested_fonts', [])
-            
+            self.project.content_revision = int(self.project.content_revision or 0) + 1
             self.project.save()
-            
-            # Create restore snapshot
+
             restore_snapshot = self.create_snapshot(
                 user=user,
                 label=f"Restored from v{snapshot.version_number}",
                 change_type='restore',
-                change_summary=f"Restored project to version {snapshot.version_number}"
+                change_summary=f"Restored project to version {snapshot.version_number}",
+                branch_name=snapshot.branch_name,
+                parent_snapshot=snapshot,
             )
-            
-            return restore_snapshot
+            return restore_snapshot, backup_snapshot
     
     def create_branch(
         self,
@@ -363,19 +365,28 @@ class VersionService:
         """
         Create a new branch from an existing snapshot.
         """
-        # Check if branch already exists
-        if self.project.snapshots.filter(branch_name=branch_name).exists():
-            raise ValueError(f"Branch '{branch_name}' already exists")
-        
-        # Create new snapshot as branch head
-        return self.create_snapshot(
-            user=user,
-            label=f"Branch: {branch_name}",
-            change_type='branch',
-            change_summary=f"Created branch '{branch_name}' from v{from_snapshot.version_number}",
-            branch_name=branch_name,
-            parent_snapshot=from_snapshot,
-        )
+        branch_name = (branch_name or '').strip()
+        if not branch_name or len(branch_name) > 100 or branch_name.lower() == 'main':
+            raise ValueError('Branch name must be 1–100 characters and cannot be main')
+        if from_snapshot.project_id != self.project.pk:
+            raise ValueError('Source snapshot does not belong to this project')
+        if not isinstance(from_snapshot.design_data, dict) or 'project_design' not in from_snapshot.design_data:
+            raise ValueError('This legacy snapshot does not contain branchable editable canvas data')
+        with transaction.atomic():
+            from projects.models import Project
+            self.project = Project.objects.select_for_update().get(pk=self.project.pk)
+            if self.project.snapshots.filter(branch_name__iexact=branch_name.strip()).exists():
+                raise ValueError(f"Branch '{branch_name}' already exists")
+            return self.create_snapshot(
+                user=user,
+                label=f"Branch: {branch_name}",
+                change_type='branch',
+                change_summary=f"Created branch '{branch_name}' from v{from_snapshot.version_number}",
+                branch_name=branch_name,
+                parent_snapshot=from_snapshot,
+                design_data=from_snapshot.design_data,
+                canvas_settings=from_snapshot.canvas_settings,
+            )
     
     def get_diff(
         self,
@@ -425,8 +436,21 @@ class VersionService:
         """
         Compute detailed diff between two design data objects.
         """
-        old_components = {c['id']: c for c in old_data.get('components', [])}
-        new_components = {c['id']: c for c in new_data.get('components', [])}
+        def components(data):
+            project_design = data.get('project_design')
+            if isinstance(project_design, dict) and isinstance(project_design.get('objects'), list):
+                return {
+                    str(c.get('id', index)): {
+                        'id': str(c.get('id', index)), 'type': c.get('type', 'object'),
+                        'properties': c, 'z_index': c.get('zIndex', index),
+                    }
+                    for index, c in enumerate(project_design['objects']) if isinstance(c, dict)
+                }
+            legacy = data.get('components') or []
+            return {str(c['id']): c for c in legacy if isinstance(c, dict) and 'id' in c}
+
+        old_components = components(old_data)
+        new_components = components(new_data)
         
         old_ids = set(old_components.keys())
         new_ids = set(new_components.keys())

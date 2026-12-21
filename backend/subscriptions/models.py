@@ -57,6 +57,7 @@ class Subscription(models.Model):
     """User subscriptions"""
     STATUS_CHOICES = (
         ('active', 'Active'),
+        ('past_due', 'Past due'),
         ('cancelled', 'Cancelled'),
         ('expired', 'Expired'),
         ('trial', 'Trial'),
@@ -87,6 +88,8 @@ class Subscription(models.Model):
     
     # Auto-renewal
     auto_renew = models.BooleanField(default=True)
+    last_subscription_event_created = models.PositiveBigIntegerField(default=0)
+    last_subscription_event_id = models.CharField(max_length=255, blank=True)
     
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -102,10 +105,11 @@ class Subscription(models.Model):
     
     def is_active(self):
         """Check if subscription is currently active"""
+        now = timezone.now()
         if self.status == 'active':
-            return True
-        if self.status == 'trial' and self.trial_end_date:
-            return timezone.now() < self.trial_end_date
+            return not self.end_date or now < self.end_date
+        if self.status in ('trial', 'trialing') and self.trial_end_date:
+            return now < self.trial_end_date
         return False
     
     def days_until_renewal(self):
@@ -206,6 +210,7 @@ class Payment(models.Model):
     # Stripe integration
     stripe_payment_intent_id = models.CharField(max_length=255, blank=True)
     stripe_invoice_id = models.CharField(max_length=255, blank=True)
+    stripe_event_created = models.PositiveBigIntegerField(default=0)
     
     # Timestamps
     created_at = models.DateTimeField(auto_now_add=True)
@@ -216,6 +221,12 @@ class Payment(models.Model):
         indexes = [
             models.Index(fields=['user', '-created_at']),
             models.Index(fields=['status', '-created_at']),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['stripe_invoice_id'], condition=~models.Q(stripe_invoice_id=''),
+                name='uniq_payment_stripe_invoice_nonempty',
+            ),
         ]
     
     def __str__(self):
@@ -250,6 +261,12 @@ class Invoice(models.Model):
     
     class Meta:
         ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['stripe_invoice_id'], condition=~models.Q(stripe_invoice_id=''),
+                name='uniq_invoice_stripe_invoice_nonempty',
+            ),
+        ]
     
     def __str__(self):
         return f"Invoice {self.invoice_number} - {self.user.username}"
@@ -325,3 +342,18 @@ class CouponUsage(models.Model):
     
     def __str__(self):
         return f"{self.user.username} used {self.coupon.code}"
+
+
+class StripeWebhookEvent(models.Model):
+    """Durable idempotency receipt for verified Stripe events."""
+    event_id = models.CharField(max_length=255, unique=True)
+    event_type = models.CharField(max_length=100)
+    object_id = models.CharField(max_length=255, blank=True)
+    stripe_created = models.PositiveBigIntegerField(default=0)
+    payload_sha256 = models.CharField(max_length=64)
+    received_at = models.DateTimeField(default=timezone.now)
+    processed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-received_at']
+        indexes = [models.Index(fields=['event_type', 'object_id', 'stripe_created'], name='subs_stripe_event_idx')]

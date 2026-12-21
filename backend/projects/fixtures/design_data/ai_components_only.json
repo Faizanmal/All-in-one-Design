@@ -1,0 +1,17 @@
+{
+  "components": [
+    {
+      "type": "text",
+      "content": "AI Headline",
+      "position": { "x": 80, "y": 60 },
+      "style": { "fontSize": 32, "fill": "#111" }
+    },
+    {
+      "type": "rectangle",
+      "position": { "x": 80, "y": 140 },
+      "size": { "width": 320, "height": 120 },
+      "style": { "fill": "#17BEBB" }
+    }
+  ],
+  "metadata": { "strategy": "fixture" }
+}

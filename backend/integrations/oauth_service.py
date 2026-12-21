@@ -128,6 +128,8 @@ class OAuthTokenRefreshService:
             
             if response.status_code == 200:
                 token_data = response.json()
+                if not isinstance(token_data, dict) or not isinstance(token_data.get('access_token'), str) or not token_data['access_token']:
+                    return {'success': False, 'error': 'Provider returned an invalid token response'}
                 
                 # Update connection with new tokens
                 connection.access_token = token_data.get('access_token', connection.access_token)
@@ -139,8 +141,8 @@ class OAuthTokenRefreshService:
                 
                 # Calculate token expiry
                 expires_in = token_data.get('expires_in')
-                if expires_in:
-                    connection.token_expires_at = timezone.now() + timedelta(seconds=int(expires_in))
+                if expires_in is not None:
+                    connection.token_expires_at = timezone.now() + timedelta(seconds=min(max(int(expires_in), 1), 31_536_000))
                 
                 connection.last_synced = timezone.now()
                 connection.save()
@@ -149,38 +151,35 @@ class OAuthTokenRefreshService:
                 
                 return {
                     'success': True,
-                    'access_token': connection.access_token,
                     'expires_at': connection.token_expires_at.isoformat() if connection.token_expires_at else None,
                 }
             
             else:
-                error_data = response.json() if response.content else {}
-                error_msg = error_data.get('error_description') or error_data.get('error') or 'Token refresh failed'
-                
-                logger.warning(f"OAuth token refresh failed for {provider}: {error_msg}")
+                # Provider error bodies are untrusted and can echo credentials.
+                logger.warning("OAuth token refresh failed for %s with HTTP %s", provider, response.status_code)
                 
                 # If refresh token is invalid, mark connection as inactive
-                if response.status_code in [400, 401]:
+                if response.status_code in [400, 401, 403]:
                     connection.is_active = False
                     connection.save()
                 
                 return {
                     'success': False,
-                    'error': error_msg,
+                    'error': 'Provider rejected the refresh grant' if response.status_code in [400, 401, 403] else 'Provider token refresh failed',
                     'status_code': response.status_code
                 }
                 
-        except requests.RequestException as e:
-            logger.error(f"OAuth token refresh request failed for {provider}: {str(e)}")
+        except requests.RequestException:
+            logger.error("OAuth token refresh request failed for %s", provider)
             return {
                 'success': False,
-                'error': f'Request failed: {str(e)}'
+                'error': 'Provider token refresh request failed'
             }
         except Exception as e:
-            logger.error(f"Unexpected error during OAuth token refresh for {provider}: {str(e)}")
+            logger.error("Unexpected error during OAuth token refresh for %s (%s)", provider, type(e).__name__)
             return {
                 'success': False,
-                'error': f'Unexpected error: {str(e)}'
+                'error': 'Provider token refresh failed unexpectedly'
             }
     
     def is_token_expired(self, connection) -> bool:

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "definitions": [
+    {
+      "id": "primary-button",
+      "version": 3,
+      "properties": { "label": "Continue", "fill": "#2563EB", "radius": 8 },
+      "metadata": { "library": "starter-kit", "unknownLegacyTag": "preserve-me" }
+    }
+  ],
+  "instances": [
+    {
+      "id": "button-instance-01",
+      "definitionId": "primary-button",
+      "properties": { "label": "Continue", "fill": "#7C3AED", "radius": 8 },
+      "overrides": { "fill": "#7C3AED" },
+      "metadata": { "nodeId": "fabric-group-123" }
+    }
+  ],
+  "metadata": { "migrationSource": "legacy-component-set", "opaque": { "kept": true } }
+}

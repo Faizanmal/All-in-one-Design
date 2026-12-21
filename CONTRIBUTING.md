@@ -18,6 +18,8 @@ This project adheres to a Code of Conduct that all contributors are expected to 
 
 ### Setting Up Development Environment
 
+See **[docs/development/LOCAL_SETUP.md](docs/development/LOCAL_SETUP.md)** for the authoritative clean-checkout path, host vs Docker installs, smoke scripts, and AI credential behavior.
+
 1. **Fork and Clone**
    ```bash
    git clone https://github.com/YOUR-USERNAME/All-in-one-Design.git
@@ -35,7 +37,7 @@ This project adheres to a Code of Conduct that all contributors are expected to 
    cd backend
    python -m venv venv
    source venv/bin/activate  # Windows: venv\Scripts\activate
-   pip install -r requirements.txt
+   pip install -r requirements-local.txt   # full requirements.txt via Docker
    python manage.py migrate
    python manage.py runserver
    ```

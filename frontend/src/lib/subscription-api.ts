@@ -5,10 +5,17 @@ import api from './api';
 export interface Subscription {
   id: number;
   user: number;
-  tier: 'free' | 'pro' | 'enterprise';
-  status: 'active' | 'cancelled' | 'expired' | 'past_due';
+  tier: number;
+  tier_slug: string;
+  tier_name: string;
+  status: 'active' | 'cancelled' | 'expired' | 'past_due' | 'trial' | 'paused';
+  billing_period: 'monthly' | 'yearly';
+  start_date: string;
+  next_billing_date: string | null;
+  end_date: string | null;
+  auto_renew: boolean;
   current_period_start: string;
-  current_period_end: string;
+  current_period_end: string | null;
   cancel_at_period_end: boolean;
   stripe_subscription_id?: string;
   stripe_customer_id?: string;
@@ -28,12 +35,17 @@ export interface SubscriptionUsage {
 }
 
 export interface SubscriptionTier {
+  id: number;
+  slug: string;
   name: string;
-  price: number;
-  projects_limit: number;
-  storage_limit: number;
-  ai_requests_limit: number;
-  team_members_limit: number;
+  description: string;
+  price_monthly: number;
+  price_yearly: number;
+  max_projects: number;
+  max_storage_mb: number;
+  max_ai_requests_per_month: number;
+  max_collaborators_per_project: number;
+  is_featured: boolean;
   features: string[];
 }
 
@@ -72,28 +84,32 @@ export interface CouponValidationResponse {
 // Subscriptions API
 export const subscriptionsApi = {
   // Get current subscription
-  current: () => api.get<Subscription>('/v1/subscriptions/current/'),
+  current: () => api.get<Subscription>('/v1/subscriptions/subscriptions/current/'),
   
   // Get subscription usage
-  usage: () => api.get<SubscriptionUsage>('/v1/subscriptions/usage/'),
+  usage: () => api.get<SubscriptionUsage>('/v1/subscriptions/subscriptions/usage/'),
   
   // Get available tiers
   tiers: () => api.get<SubscriptionTier[]>('/v1/subscriptions/tiers/'),
   
   // Create subscription
-  create: (data: { tier: string; payment_method_id?: string; coupon_code?: string }) => 
-    api.post<Subscription>('/v1/subscriptions/subscribe/', data),
+  create: (data: { tier: string }) => api.post<Subscription>('/v1/subscriptions/subscriptions/subscribe/', data),
+  createCheckoutSession: (data: { tier: string; billing_period: 'monthly' | 'yearly' }, idempotencyKey: string) =>
+    api.post<{ session_id: string; url: string }>('/v1/subscriptions/create-checkout-session/', data, {
+      headers: { 'Idempotency-Key': idempotencyKey },
+    }),
   
   // Update subscription
-  update: (data: { tier: string }) => 
-    api.patch<Subscription>('/v1/subscriptions/update/', data),
+  update: (data: { tier: string; billing_period?: 'monthly' | 'yearly' }, idempotencyKey: string) =>
+    api.patch<{ subscription: Subscription; status: string }>('/v1/subscriptions/subscriptions/update_subscription/', data, { headers: { 'Idempotency-Key': idempotencyKey } }),
   
   // Cancel subscription
   cancel: (immediate?: boolean) => 
-    api.post('/v1/subscriptions/cancel/', { immediate }),
+    api.post('/v1/subscriptions/subscriptions/cancel/', { immediate }),
   
   // Resume subscription
-  resume: () => api.post('/v1/subscriptions/resume/'),
+  resume: () => api.post('/v1/subscriptions/subscriptions/resume/'),
+  billingPortal: () => api.post<{ url: string }>('/v1/subscriptions/billing-portal/'),
   
   // Get billing history
   billingHistory: () => api.get('/v1/subscriptions/billing-history/'),

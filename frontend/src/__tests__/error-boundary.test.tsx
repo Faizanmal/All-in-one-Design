@@ -84,9 +84,8 @@ describe('ErrorBoundary', () => {
     expect(retryButton).toBeDefined();
   });
 
-  it('resets error state on retry', async () => {
+  it('recovers from a render error using only the keyboard', async () => {
     const user = userEvent.setup();
-    
     let shouldThrow = true;
     const TestComp = () => {
       if (shouldThrow) throw new Error('Error');
@@ -99,14 +98,11 @@ describe('ErrorBoundary', () => {
       </ErrorBoundary>
     );
 
-    // Now retry after fixing the condition
     shouldThrow = false;
-    const retryButton = screen.queryByRole('button');
-    if (retryButton) {
-      await user.click(retryButton);
-    }
-    // The component should attempt to re-render
-    expect(true).toBe(true);
+    const retryButton = screen.getByRole('button', { name: /retry rendering/i });
+    retryButton.focus();
+    await user.keyboard('{Enter}');
+    expect(await screen.findByText('Recovered')).toBeInTheDocument();
   });
 });
 

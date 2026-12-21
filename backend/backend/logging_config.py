@@ -33,12 +33,16 @@ LOGGING = {
         'require_debug_false': {
             '()': 'django.utils.log.RequireDebugFalse',
         },
+        'redact_secrets': {
+            '()': 'backend.secret_filters.SecretRedactionFilter',
+        },
     },
     'handlers': {
         'console': {
             'level': 'INFO',
             'class': 'logging.StreamHandler',
-            'formatter': 'verbose'
+            'formatter': 'verbose',
+            'filters': ['redact_secrets'],
         },
         'file_general': {
             'level': 'INFO',
@@ -47,6 +51,7 @@ LOGGING = {
             'maxBytes': 1024 * 1024 * 50,  # 50 MB
             'backupCount': 5,
             'formatter': 'verbose',
+            'filters': ['redact_secrets'],
         },
         'file_error': {
             'level': 'ERROR',
@@ -55,6 +60,7 @@ LOGGING = {
             'maxBytes': 1024 * 1024 * 50,  # 50 MB
             'backupCount': 5,
             'formatter': 'verbose',
+            'filters': ['redact_secrets'],
         },
         'file_security': {
             'level': 'WARNING',
@@ -63,6 +69,7 @@ LOGGING = {
             'maxBytes': 1024 * 1024 * 50,  # 50 MB
             'backupCount': 5,
             'formatter': 'verbose',
+            'filters': ['redact_secrets'],
         },
         'file_api': {
             'level': 'INFO',
@@ -71,6 +78,7 @@ LOGGING = {
             'maxBytes': 1024 * 1024 * 100,  # 100 MB
             'backupCount': 10,
             'formatter': 'json',
+            'filters': ['redact_secrets'],
         },
         'file_ai': {
             'level': 'INFO',
@@ -79,6 +87,7 @@ LOGGING = {
             'maxBytes': 1024 * 1024 * 100,  # 100 MB
             'backupCount': 10,
             'formatter': 'json',
+            'filters': ['redact_secrets'],
         },
         'mail_admins': {
             'level': 'ERROR',

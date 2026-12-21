@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from rest_framework import serializers
 from django.shortcuts import get_object_or_404
+import uuid
 from .version_models import ProjectSnapshot, VersionComment, VersionService
 from .models import Project
 
@@ -76,8 +77,8 @@ class RestoreSnapshotSerializer(serializers.Serializer):
 
 class CreateBranchSerializer(serializers.Serializer):
     """Serializer for creating branches."""
-    branch_name = serializers.CharField(max_length=100)
-    from_version = serializers.IntegerField(required=False)
+    branch_name = serializers.CharField(max_length=100, trim_whitespace=True)
+    from_version = serializers.IntegerField(required=False, min_value=1)
 
 
 class DiffRequestSerializer(serializers.Serializer):
@@ -96,15 +97,15 @@ class ProjectVersionViewSet(viewsets.ViewSet):
     """
     permission_classes = [IsAuthenticated]
     
-    def get_project(self, project_id):
+    def get_project(self, project_id, action='view'):
         """Get project and verify access."""
         project = get_object_or_404(Project, id=project_id)
-        
-        # Check access
-        if project.user != self.request.user and \
-           self.request.user not in project.collaborators.all():
-            from rest_framework.exceptions import PermissionDenied
-            raise PermissionDenied("You don't have access to this project")
+        from .object_access import can
+        from rest_framework.exceptions import NotFound, PermissionDenied
+        if not can(self.request.user, project, action):
+            if not can(self.request.user, project, 'view'):
+                raise NotFound("Project not found.")
+            raise PermissionDenied({'code': 'workspace_role_required', 'action': action})
         
         return project
     
@@ -118,19 +119,30 @@ class ProjectVersionViewSet(viewsets.ViewSet):
         service = VersionService(project)
         
         branch = request.query_params.get('branch')
-        limit = int(request.query_params.get('limit', 50))
+        try:
+            limit = int(request.query_params.get('limit', 50))
+        except (TypeError, ValueError):
+            return Response({'error': 'limit must be an integer', 'code': 'invalid_limit', 'trace_id': str(uuid.uuid4())}, status=status.HTTP_400_BAD_REQUEST)
+        if limit < 1 or limit > 100:
+            return Response({'error': 'limit must be between 1 and 100', 'code': 'invalid_limit', 'trace_id': str(uuid.uuid4())}, status=status.HTTP_400_BAD_REQUEST)
         include_diff = request.query_params.get('include_diff', 'false').lower() == 'true'
-        
-        history = service.get_history(
-            branch_name=branch,
-            limit=limit,
-            include_diff=include_diff
-        )
+
+        snapshots = project.snapshots.select_related('created_by').order_by('-version_number')
+        if branch:
+            snapshots = snapshots.filter(branch_name=branch)
+        snapshots = list(snapshots[:limit])
+        versions = ProjectSnapshotSerializer(snapshots, many=True).data
+        if include_diff:
+            for index in range(len(snapshots) - 1):
+                versions[index]['diff_summary'] = service.get_diff(
+                    snapshots[index + 1], snapshots[index],
+                ).get('summary')
         
         return Response({
             'project_id': project_id,
-            'versions': history,
+            'versions': versions,
             'branches': service.get_branches(),
+            'include_diff': include_diff,
         })
     
     def retrieve(self, request, project_id=None, pk=None):
@@ -156,7 +168,7 @@ class ProjectVersionViewSet(viewsets.ViewSet):
         POST /api/v1/projects/{project_id}/versions/
         Body: {"label": "Final design", "change_summary": "Updated colors"}
         """
-        project = self.get_project(project_id)
+        project = self.get_project(project_id, 'edit')
         serializer = CreateSnapshotSerializer(data=request.data)
         
         if not serializer.is_valid():
@@ -183,7 +195,7 @@ class ProjectVersionViewSet(viewsets.ViewSet):
         POST /api/v1/projects/{project_id}/versions/{version_number}/restore/
         Body: {"create_backup": true}
         """
-        project = self.get_project(project_id)
+        project = self.get_project(project_id, 'edit')
         snapshot = get_object_or_404(
             ProjectSnapshot,
             project=project,
@@ -195,15 +207,25 @@ class ProjectVersionViewSet(viewsets.ViewSet):
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
         
         service = VersionService(project)
-        new_snapshot = service.restore_snapshot(
-            snapshot=snapshot,
-            user=request.user,
-            create_backup=serializer.validated_data['create_backup']
-        )
+        try:
+            new_snapshot, backup_snapshot = service.restore_snapshot(
+                snapshot=snapshot,
+                user=request.user,
+                create_backup=serializer.validated_data['create_backup']
+            )
+        except ValueError as exc:
+            return Response({
+                'error': str(exc),
+                'code': 'snapshot_restore_unsupported',
+                'trace_id': str(uuid.uuid4()),
+            }, status=status.HTTP_409_CONFLICT)
         
         return Response({
             'message': f'Restored to version {pk}',
             'new_version': ProjectSnapshotSerializer(new_snapshot).data,
+            'backup_version': ProjectSnapshotSerializer(backup_snapshot).data,
+            'project_revision': service.project.content_revision,
+            'trace_id': str(uuid.uuid4()),
         })
     
     @action(detail=False, methods=['post'])
@@ -214,13 +236,16 @@ class ProjectVersionViewSet(viewsets.ViewSet):
         POST /api/v1/projects/{project_id}/versions/branch/
         Body: {"branch_name": "experiment", "from_version": 5}
         """
-        project = self.get_project(project_id)
+        project = self.get_project(project_id, 'edit')
         serializer = CreateBranchSerializer(data=request.data)
         
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
         
         from_version = serializer.validated_data.get('from_version')
+        branch_name = serializer.validated_data['branch_name']
+        if branch_name.lower() == 'main':
+            return Response({'error': 'The main branch already exists', 'code': 'branch_exists', 'trace_id': str(uuid.uuid4())}, status=status.HTTP_400_BAD_REQUEST)
         
         if from_version:
             from_snapshot = get_object_or_404(
@@ -242,11 +267,15 @@ class ProjectVersionViewSet(viewsets.ViewSet):
         try:
             new_snapshot = service.create_branch(
                 from_snapshot=from_snapshot,
-                branch_name=serializer.validated_data['branch_name'],
+                branch_name=branch_name,
                 user=request.user
             )
         except ValueError as e:
-            return Response({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response({
+                'error': str(e),
+                'code': 'invalid_branch',
+                'trace_id': str(uuid.uuid4()),
+            }, status=status.HTTP_400_BAD_REQUEST)
         
         return Response(
             ProjectSnapshotSerializer(new_snapshot).data,
@@ -306,7 +335,7 @@ class ProjectVersionViewSet(viewsets.ViewSet):
         
         GET/POST /api/v1/projects/{project_id}/versions/{version_number}/comments/
         """
-        project = self.get_project(project_id)
+        project = self.get_project(project_id, 'comment' if request.method == 'POST' else 'view')
         snapshot = get_object_or_404(
             ProjectSnapshot,
             project=project,
@@ -345,12 +374,9 @@ def compare_versions(request, project_id):
     """
     project = get_object_or_404(Project, id=project_id)
     
-    # Check access
-    if project.user != request.user and request.user not in project.collaborators.all():
-        return Response(
-            {'error': 'Access denied'},
-            status=status.HTTP_403_FORBIDDEN
-        )
+    from .object_access import can as project_can
+    if not project_can(request.user, project, 'view'):
+        return Response({'error': 'Not found', 'code': 'object_not_found'}, status=status.HTTP_404_NOT_FOUND)
     
     v1 = request.query_params.get('v1')
     v2 = request.query_params.get('v2')
@@ -360,6 +386,13 @@ def compare_versions(request, project_id):
             {'error': 'Both v1 and v2 parameters are required'},
             status=status.HTTP_400_BAD_REQUEST
         )
+
+    try:
+        v1, v2 = int(v1), int(v2)
+        if v1 < 1 or v2 < 1:
+            raise ValueError
+    except (TypeError, ValueError):
+        return Response({'error': 'Version numbers must be positive integers', 'code': 'invalid_version', 'trace_id': str(uuid.uuid4())}, status=status.HTTP_400_BAD_REQUEST)
     
     snapshot1 = get_object_or_404(ProjectSnapshot, project=project, version_number=v1)
     snapshot2 = get_object_or_404(ProjectSnapshot, project=project, version_number=v2)

@@ -21,7 +21,13 @@ class EnhancedAIViewSet(viewsets.ViewSet):
     
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.ai_service = EnhancedAIDesignService()
+        self._ai_service = None
+
+    @property
+    def ai_service(self):
+        if self._ai_service is None:
+            self._ai_service = EnhancedAIDesignService()
+        return self._ai_service
     
     @action(detail=False, methods=['post'])
     def generate_variants(self, request):

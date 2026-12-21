@@ -8,8 +8,11 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from django.http import HttpResponse
 from django.utils import timezone
+from django.conf import settings
+from django.utils.text import slugify
 import zipfile
 import io
+import uuid
 
 from .models import Project
 from .developer_handoff_models import (
@@ -25,7 +28,8 @@ from .developer_handoff_serializers import (
     ComponentSpecSerializer,
     HandoffAnnotationSerializer
 )
-from .code_export_service import CodeExportService
+from .supported_code_export import SupportedCodeExportService
+from .object_access import can
 from .design_system_service import DesignSystemService
 
 
@@ -39,74 +43,58 @@ def export_to_code(request, project_id):
         format: Export format (react, vue, html_css, tailwind, scss)
         options: Export options
     """
+    trace_id = str(uuid.uuid4())
+    if not getattr(settings, 'DESIGN_TO_CODE_EXPORT_ENABLED', True):
+        return Response({'code': 'code_export_disabled', 'detail': 'Code export is disabled by configuration.', 'trace_id': trace_id}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
     try:
-        project = Project.objects.get(id=project_id, user=request.user)
+        project = Project.objects.get(id=project_id)
     except Project.DoesNotExist:
-        return Response(
-            {'error': 'Project not found'},
-            status=status.HTTP_404_NOT_FOUND
-        )
-    
-    export_format = request.data.get('format', 'react')
+        return Response({'code': 'project_not_found', 'trace_id': trace_id}, status=status.HTTP_404_NOT_FOUND)
+    if not can(request.user, project, 'export'):
+        return Response({'code': 'project_not_found', 'trace_id': trace_id}, status=status.HTTP_404_NOT_FOUND)
+
+    export_format = request.data.get('format', 'react_typescript')
+    if not isinstance(export_format, str):
+        return Response({'code': 'unsupported_export_format', 'detail': 'Format must be one of the supported format names.', 'supported_formats': sorted(SupportedCodeExportService.supported_formats), 'trace_id': trace_id}, status=status.HTTP_400_BAD_REQUEST)
     options = request.data.get('options', {})
-    options['component_name'] = options.get('component_name', project.name.replace(' ', ''))
-    
-    # Create export record
-    code_export = CodeExport.objects.create(
-        user=request.user,
-        project=project,
-        format=export_format,
-        options=options,
-        status='processing'
-    )
-    
+    if not isinstance(options, dict):
+        return Response({'code': 'invalid_export_options', 'detail': 'Options must be a JSON object.', 'trace_id': trace_id}, status=status.HTTP_400_BAD_REQUEST)
+    options = dict(options)
+    options['component_name'] = options.get('component_name') or 'Design'
+    options['canvas_width'] = project.canvas_width
+    options['canvas_height'] = project.canvas_height
+    options['canvas_background'] = project.canvas_background
+    options['title'] = project.name
     try:
-        service = CodeExportService()
-        
-        # Generate code based on format
-        if export_format == 'react':
-            files = service.export_to_react(project.design_data, options)
-        elif export_format == 'react_typescript':
-            options['typescript'] = True
-            files = service.export_to_react(project.design_data, options)
-        elif export_format == 'vue':
-            files = service.export_to_vue(project.design_data, options)
-        elif export_format == 'html_css':
-            files = service.export_to_html_css(project.design_data, options)
-        elif export_format == 'tailwind':
-            files = service.export_to_tailwind(project.design_data, options)
-        elif export_format == 'scss':
-            files = service.export_to_scss(project.design_data, options)
-        elif export_format == 'styled_components':
-            options['styled_components'] = True
-            files = service.export_to_react(project.design_data, options)
-        else:
-            raise ValueError(f'Unsupported format: {export_format}')
-        
-        # Update export record
-        code_export.output_files = files
-        code_export.status = 'completed'
-        code_export.completed_at = timezone.now()
-        code_export.lines_of_code = sum(len(content.split('\n')) for content in files.values())
-        code_export.components_generated = len(files)
-        code_export.save()
-        
+        result = SupportedCodeExportService().export(project.design_data, export_format, options)
+        if not result['files']:
+            return Response({
+                'code': 'unsupported_export_format', 'detail': 'Choose a supported format or review the documented limits.',
+                'supported_formats': sorted(SupportedCodeExportService.supported_formats),
+                'review_items': result['review_items'], 'trace_id': trace_id,
+            }, status=status.HTTP_400_BAD_REQUEST)
+        files = result['files']
+        options['exporter_version'] = 'constrained-v1'
+        code_export = CodeExport.objects.create(
+            user=request.user, project=project, format=export_format,
+            options=options, output_files=files, status='completed',
+            completed_at=timezone.now(),
+            lines_of_code=sum(len(content.split('\n')) for content in files.values()),
+            components_generated=len(files),
+        )
         return Response({
             'export_id': code_export.id,
             'format': export_format,
             'files': files,
-            'lines_of_code': code_export.lines_of_code
+            'lines_of_code': code_export.lines_of_code,
+            'supported_layers': result['supported_layers'],
+            'review_items': result['review_items'],
+            'exporter_version': 'constrained-v1',
         })
-        
-    except Exception as e:
-        code_export.status = 'failed'
-        code_export.error_message = str(e)
-        code_export.save()
-        
-        return Response(
-            {'error': str(e)},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR
-        )
+    except ValueError as error:
+        return Response({'code': 'invalid_design_for_code_export', 'detail': str(error), 'trace_id': trace_id}, status=status.HTTP_400_BAD_REQUEST)
+    except Exception:
+        return Response({'code': 'code_export_failed', 'detail': 'Code export failed. Retry or contact support with the trace ID.', 'trace_id': trace_id}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 @api_view(['GET'])
@@ -115,6 +103,9 @@ def download_code_export(request, export_id):
     """
     Download code export as a ZIP file
     """
+    trace_id = str(uuid.uuid4())
+    if not getattr(settings, 'DESIGN_TO_CODE_EXPORT_ENABLED', True):
+        return Response({'code': 'code_export_disabled', 'detail': 'Code export downloads are disabled by configuration.', 'trace_id': trace_id}, status=status.HTTP_503_SERVICE_UNAVAILABLE)
     try:
         code_export = CodeExport.objects.get(
             id=export_id,
@@ -127,16 +118,24 @@ def download_code_export(request, export_id):
             status=status.HTTP_404_NOT_FOUND
         )
     
-    # Create ZIP file
+    if not can(request.user, code_export.project, 'export'):
+        return Response({'code': 'export_not_found'}, status=status.HTTP_404_NOT_FOUND)
+    if code_export.options.get('exporter_version') != 'constrained-v1':
+        return Response({'code': 'legacy_export_requires_regeneration', 'detail': 'This legacy archive was created before review and escaping checks. Regenerate it from the project before downloading.'}, status=status.HTTP_410_GONE)
+
+    # Archive only flat, generated filenames; never trust persisted path fragments.
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
         for filename, content in code_export.output_files.items():
+            if not isinstance(filename, str) or filename in ('.', '..') or '/' in filename or '\\' in filename:
+                continue
             zip_file.writestr(filename, content)
     
     zip_buffer.seek(0)
     
     response = HttpResponse(zip_buffer.read(), content_type='application/zip')
-    response['Content-Disposition'] = f'attachment; filename="{code_export.project.name}_{code_export.format}.zip"'
+    safe_project_name = slugify(code_export.project.name) or 'design-export'
+    response['Content-Disposition'] = f'attachment; filename="{safe_project_name}_{code_export.format}.zip"'
     
     return response
 

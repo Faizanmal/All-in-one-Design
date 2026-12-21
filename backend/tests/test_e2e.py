@@ -134,7 +134,7 @@ class TestTeamCollaborationWorkflow:
     def test_full_team_workflow(self, auth_client, user, user2):
         """Create team → Invite → List members → Add project → Activity."""
         # Step 1: Create team
-        team_resp = auth_client.post('/api/v1/teams/', {
+        team_resp = auth_client.post('/api/v1/teams/teams/', {
             'name': 'E2E Team',
             'slug': 'e2e-team',
             'description': 'End-to-end test team',
@@ -143,32 +143,32 @@ class TestTeamCollaborationWorkflow:
         team_id = team_resp.data['id']
 
         # Step 2: List members
-        members_resp = auth_client.get(f'/api/v1/teams/{team_id}/members/')
+        members_resp = auth_client.get(f'/api/v1/teams/teams/{team_id}/members/')
         assert members_resp.status_code == status.HTTP_200_OK
 
         # Step 3: Invite member
         invite_resp = auth_client.post(
-            f'/api/v1/teams/{team_id}/invite_member/',
+            f'/api/v1/teams/teams/{team_id}/invite_member/',
             {'email': 'newmember@example.com', 'role': 'member'},
         )
         assert invite_resp.status_code in [200, 201]
 
         # Step 4: Check permissions
         perm_resp = auth_client.get(
-            f'/api/v1/teams/{team_id}/my_permissions/'
+            f'/api/v1/teams/teams/{team_id}/my-permissions/'
         )
         assert perm_resp.status_code == status.HTTP_200_OK
 
         # Step 5: List team projects
-        projects_resp = auth_client.get(f'/api/v1/teams/{team_id}/projects/')
+        projects_resp = auth_client.get(f'/api/v1/teams/teams/{team_id}/projects/')
         assert projects_resp.status_code == status.HTTP_200_OK
 
         # Step 6: View activity
-        activity_resp = auth_client.get(f'/api/v1/teams/{team_id}/activity/')
+        activity_resp = auth_client.get(f'/api/v1/teams/teams/{team_id}/activity/')
         assert activity_resp.status_code == status.HTTP_200_OK
 
         # Clean up
-        auth_client.delete(f'/api/v1/teams/{team_id}/')
+        auth_client.delete(f'/api/v1/teams/teams/{team_id}/')
 
 
 @pytest.mark.integration
@@ -218,19 +218,19 @@ class TestNotificationWorkflow:
             )
 
         # List notifications
-        list_resp = auth_client.get('/api/v1/notifications/')
+        list_resp = auth_client.get('/api/v1/notifications/notifications/')
         assert list_resp.status_code == status.HTTP_200_OK
 
         # Get unread
-        unread_resp = auth_client.get('/api/v1/notifications/unread/')
+        unread_resp = auth_client.get('/api/v1/notifications/notifications/unread/')
         assert unread_resp.status_code == status.HTTP_200_OK
 
         # Mark all read
-        mark_resp = auth_client.post('/api/v1/notifications/mark_all_read/')
+        mark_resp = auth_client.post('/api/v1/notifications/notifications/mark_all_read/')
         assert mark_resp.status_code == status.HTTP_200_OK
 
         # Clear all
-        clear_resp = auth_client.delete('/api/v1/notifications/clear_all/')
+        clear_resp = auth_client.delete('/api/v1/notifications/notifications/clear_all/')
         assert clear_resp.status_code in [200, 204]
 
 

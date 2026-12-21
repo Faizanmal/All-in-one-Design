@@ -56,6 +56,7 @@ export function MobileNavigation() {
           variant="ghost"
           size="icon"
           className="lg:hidden"
+          aria-label="Open mobile navigation"
         >
           <Menu className="h-5 w-5" />
         </Button>

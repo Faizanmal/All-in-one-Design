@@ -77,6 +77,7 @@ class CRDTOperation:
     value: Any = None     # new value (None for deletes)
     clock: CRDTClock = field(default_factory=CRDTClock)  # HLC timestamp
     origin: str = ''      # session that produced this op
+    op_id: str = ''       # stable client idempotency key for reconnect retries
 
     def to_dict(self):
         d = asdict(self)
@@ -93,6 +94,7 @@ class CRDTOperation:
             value=d.get('value'),
             clock=clock,
             origin=d.get('origin', ''),
+            op_id=d.get('op_id', ''),
         )
 
 
@@ -206,10 +208,13 @@ class CRDTDocument:
         self.document_id = document_id
         self.elements: dict[str, LWWElementMap] = {}
         self.op_log: list[CRDTOperation] = []
+        self.applied_op_ids: set[str] = set()
         self.version: int = 0
 
     def apply(self, op: CRDTOperation) -> bool:
         """Apply a single operation coming from any peer."""
+        if op.op_id and op.op_id in self.applied_op_ids:
+            return False
         eid = op.element_id
 
         # Ensure element exists
@@ -219,6 +224,8 @@ class CRDTDocument:
         changed = self.elements[eid].apply_op(op)
         if changed:
             self.op_log.append(op)
+            if op.op_id:
+                self.applied_op_ids.add(op.op_id)
             self.version += 1
         return changed
 
@@ -265,31 +272,66 @@ class CRDTDocument:
             'document_id': self.document_id,
             'version': self.version,
             'elements': {eid: elem.to_dict() for eid, elem in self.elements.items()},
+            'operations': [op.to_dict() for op in self.op_log],
         }
 
 
 # ---------------------------------------------------------------------------
-# Document Store (in-memory per server; backed by Redis in production)
+# Document Store (Django cache; Redis in production)
 # ---------------------------------------------------------------------------
 
 class CRDTDocumentStore:
     """
-    In-memory store keyed by project/document ID.
-    In production you would persist the op-log to Redis or Postgres.
+    Shared cache store keyed by project/document ID. Production uses Redis;
+    local and test settings use Django's local-memory cache. Writes use a
+    cache-backed lock so separate ASGI workers apply batches to one snapshot.
     """
 
-    _docs: dict[str, CRDTDocument] = {}
+    CACHE_PREFIX = 'realtime:crdt:document:'
+    LOCK_PREFIX = 'realtime:crdt:lock:'
 
     @classmethod
     def get_or_create(cls, document_id: str) -> CRDTDocument:
-        if document_id not in cls._docs:
-            cls._docs[document_id] = CRDTDocument(document_id)
-        return cls._docs[document_id]
+        from django.core.cache import cache
+        key = f'{cls.CACHE_PREFIX}{document_id}'
+        document = cache.get(key)
+        if document is None:
+            document = CRDTDocument(document_id)
+            cache.add(key, document, timeout=None)
+            document = cache.get(key) or document
+        return document
+
+    @classmethod
+    def apply_batch(cls, document_id: str, operations: list[CRDTOperation]) -> tuple[list[CRDTOperation], CRDTDocument]:
+        """Apply operations under a shared lock and persist the new snapshot/log."""
+        import time as time_module
+        import uuid
+        from django.core.cache import cache
+
+        key = f'{cls.CACHE_PREFIX}{document_id}'
+        lock_key = f'{cls.LOCK_PREFIX}{document_id}'
+        owner = uuid.uuid4().hex
+        for _ in range(100):
+            if cache.add(lock_key, owner, timeout=10):
+                break
+            time_module.sleep(0.01)
+        else:
+            raise TimeoutError('Collaboration document is busy; retry the operation batch.')
+        try:
+            document = cache.get(key) or CRDTDocument(document_id)
+            applied = document.apply_batch(operations)
+            cache.set(key, document, timeout=None)
+            return applied, document
+        finally:
+            if cache.get(lock_key) == owner:
+                cache.delete(lock_key)
 
     @classmethod
     def remove(cls, document_id: str):
-        cls._docs.pop(document_id, None)
+        from django.core.cache import cache
+        cache.delete(f'{cls.CACHE_PREFIX}{document_id}')
 
     @classmethod
     def list_active(cls) -> list[str]:
-        return list(cls._docs.keys())
+        # Django's generic cache API intentionally does not expose key enumeration.
+        return []

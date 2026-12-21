@@ -15,13 +15,13 @@ from .quota_service import QuotaService
 # ============================================
 
 class AIUsageQuotaSerializer(serializers.ModelSerializer):
-    """Serializer for AI usage quota."""
+    """Serializer for AI usage quota — opaque credits, no provider USD prices."""
     requests_remaining = serializers.ReadOnlyField()
     tokens_remaining = serializers.ReadOnlyField()
-    budget_remaining = serializers.DecimalField(max_digits=10, decimal_places=2, read_only=True)
+    credits_remaining = serializers.ReadOnlyField()
     success_rate = serializers.ReadOnlyField()
     is_request_limit_reached = serializers.ReadOnlyField()
-    is_budget_exceeded = serializers.ReadOnlyField()
+    is_credits_exhausted = serializers.ReadOnlyField()
     
     class Meta:
         model = AIUsageQuota
@@ -30,21 +30,21 @@ class AIUsageQuotaSerializer(serializers.ModelSerializer):
             'ai_requests_used', 'ai_requests_limit', 'requests_remaining',
             'ai_tokens_used', 'ai_tokens_limit', 'tokens_remaining',
             'image_generations_used', 'image_generations_limit',
-            'total_cost', 'budget_limit', 'budget_remaining',
+            'credits_used', 'credits_reserved', 'credits_limit', 'credits_remaining',
             'successful_requests', 'failed_requests', 'success_rate',
-            'is_request_limit_reached', 'is_budget_exceeded',
+            'is_request_limit_reached', 'is_credits_exhausted',
             'created_at', 'updated_at',
         ]
         read_only_fields = [
             'id', 'ai_requests_used', 'ai_tokens_used', 
-            'image_generations_used', 'total_cost',
+            'image_generations_used', 'credits_used', 'credits_reserved',
             'successful_requests', 'failed_requests',
             'created_at', 'updated_at',
         ]
 
 
 class AIUsageRecordSerializer(serializers.ModelSerializer):
-    """Serializer for AI usage records."""
+    """Serializer for AI usage records (no raw cost/price fields)."""
     total_tokens = serializers.ReadOnlyField()
     request_type_display = serializers.CharField(source='get_request_type_display', read_only=True)
     
@@ -53,7 +53,7 @@ class AIUsageRecordSerializer(serializers.ModelSerializer):
         fields = [
             'id', 'request_type', 'request_type_display', 'model',
             'input_tokens', 'output_tokens', 'total_tokens',
-            'images_generated', 'cost', 'success', 'error_message',
+            'images_generated', 'success', 'error_message',
             'latency_ms', 'project_id', 'prompt_preview',
             'metadata', 'created_at',
         ]
@@ -223,13 +223,33 @@ def quota_dashboard(request):
         is_active=True
     )
     
+    def _strip_cost(summary):
+        """Remove internal USD aggregates from client payload."""
+        out = dict(summary)
+        totals = dict(out.get('totals') or {})
+        totals.pop('cost', None)
+        out['totals'] = totals
+        by_type = {}
+        for k, v in (out.get('by_type') or {}).items():
+            row = dict(v)
+            row.pop('cost', None)
+            by_type[k] = row
+        out['by_type'] = by_type
+        return out
+
     return Response({
         'quota': AIUsageQuotaSerializer(quota).data,
-        'monthly_summary': month_summary,
-        'weekly_summary': week_summary,
+        'monthly_summary': _strip_cost(month_summary),
+        'weekly_summary': _strip_cost(week_summary),
         'recent_usage': AIUsageRecordSerializer(recent_records, many=True).data,
         'active_alerts': BudgetAlertSerializer(alerts, many=True).data,
         'recommendations': _get_usage_recommendations(quota, month_summary),
+        'credits': {
+            'remaining': quota.credits_remaining,
+            'limit': quota.credits_limit,
+            'used': quota.credits_used,
+            'reserved': quota.credits_reserved,
+        },
     })
 
 
@@ -250,43 +270,63 @@ def cost_estimate(request):
             status=status.HTTP_400_BAD_REQUEST
         )
     
+    from .abuse_limits import credits_for
+
     service = QuotaService(request.user)
     estimates = []
-    total_cost = 0
+    total_credits = 0
     total_tokens = 0
     
     for operation in operations:
         result = service.check_quota(operation, dry_run=True)
+        needed = credits_for(operation)
         estimates.append({
             'operation': operation,
-            'estimated_cost': result['estimated_cost'],
+            'credits_this_request': needed,
             'estimated_tokens': result['estimated_tokens'],
         })
-        total_cost += result['estimated_cost']
+        total_credits += needed
         total_tokens += result['estimated_tokens']
     
     quota = service.get_current_quota()
     
     return Response({
         'operations': estimates,
-        'total_estimated_cost': total_cost,
+        'total_estimated_credits': total_credits,
         'total_estimated_tokens': total_tokens,
-        'budget_remaining': float(quota.budget_remaining),
+        'credits_remaining': quota.credits_remaining,
         'tokens_remaining': quota.tokens_remaining,
-        'within_budget': total_cost <= float(quota.budget_remaining) if quota.budget_limit > 0 else True,
+        'within_credit_limit': (
+            total_credits <= quota.credits_remaining
+            if quota.credits_limit > 0 else True
+        ),
         'within_token_limit': total_tokens <= quota.tokens_remaining if quota.ai_tokens_limit > 0 else True,
     })
 
 
 @api_view(['GET'])
+@permission_classes([IsAuthenticated])
 def ai_model_pricing(request):
     """
-    Get current AI model pricing information.
+    Model capability listing — pricing numbers omitted from public clients.
     
     GET /api/v1/subscriptions/quota/pricing/
     """
     models = AIModelPricing.objects.filter(is_active=True)
-    return Response(AIModelPricingSerializer(models, many=True).data)
+    # Opaque: expose capability flags only (no USD rates)
+    data = [
+        {
+            'id': m.id,
+            'model_name': m.model_name,
+            'display_name': m.display_name,
+            'max_tokens': m.max_tokens,
+            'supports_images': m.supports_images,
+            'supports_vision': m.supports_vision,
+            'is_active': m.is_active,
+        }
+        for m in models
+    ]
+    return Response(data)
 
 
 def _get_usage_recommendations(quota, summary):
@@ -304,18 +344,16 @@ def _get_usage_recommendations(quota, summary):
                 'action': 'upgrade_plan'
             })
     
-    # Cost optimization
-    by_type = summary.get('by_type', {})
-    if by_type:
-        most_expensive = max(by_type.items(), key=lambda x: x[1]['cost'], default=None)
-        if most_expensive and most_expensive[1]['cost'] > 0:
+    if quota.credits_limit > 0:
+        credit_pct = (quota.credits_used / quota.credits_limit) * 100
+        if credit_pct > 80:
             recommendations.append({
-                'type': 'tip',
-                'title': 'Cost Optimization',
-                'message': f"'{most_expensive[0]}' is your highest cost operation. Consider batching requests for efficiency.",
-                'action': None
+                'type': 'warning',
+                'title': 'Credit Usage Alert',
+                'message': f"You've used {credit_pct:.0f}% of your monthly AI credits.",
+                'action': 'upgrade_plan',
             })
-    
+
     # Low success rate
     if quota.success_rate < 90 and (quota.successful_requests + quota.failed_requests) > 5:
         recommendations.append({

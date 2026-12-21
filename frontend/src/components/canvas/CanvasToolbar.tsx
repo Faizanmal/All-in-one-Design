@@ -125,13 +125,13 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
 }) => {
   return (
     <TooltipProvider delayDuration={300}>
-      <div className="flex items-center gap-1 px-3 py-1.5 bg-card border-b shadow-sm overflow-x-auto">
+      <div role="toolbar" aria-label="Canvas tools" className="flex items-center gap-1 px-3 py-1.5 bg-card border-b shadow-sm overflow-x-auto">
 
         {/* Undo / Redo */}
         <div className="flex items-center gap-0.5">
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" onClick={onUndo} disabled={!canUndo} className="h-8 w-8">
+              <Button variant="ghost" size="icon" onClick={onUndo} disabled={!canUndo} aria-label="Undo" className="h-8 w-8">
                 <Undo2 className="h-4 w-4" />
               </Button>
             </TooltipTrigger>
@@ -139,7 +139,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" onClick={onRedo} disabled={!canRedo} className="h-8 w-8">
+              <Button variant="ghost" size="icon" onClick={onRedo} disabled={!canRedo} aria-label="Redo" className="h-8 w-8">
                 <Redo2 className="h-4 w-4" />
               </Button>
             </TooltipTrigger>
@@ -153,7 +153,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
         <div className="flex items-center gap-0.5">
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" onClick={() => onAddText()} className="h-8 w-8">
+              <Button variant="ghost" size="icon" onClick={() => onAddText()} aria-label="Add text" className="h-8 w-8">
                 <Type className="h-4 w-4" />
               </Button>
             </TooltipTrigger>
@@ -161,7 +161,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" onClick={() => onAddRectangle()} className="h-8 w-8">
+              <Button variant="ghost" size="icon" onClick={() => onAddRectangle()} aria-label="Add rectangle" className="h-8 w-8">
                 <Square className="h-4 w-4" />
               </Button>
             </TooltipTrigger>
@@ -169,7 +169,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" onClick={() => onAddCircle()} className="h-8 w-8">
+              <Button variant="ghost" size="icon" onClick={() => onAddCircle()} aria-label="Add circle" className="h-8 w-8">
                 <Circle className="h-4 w-4" />
               </Button>
             </TooltipTrigger>
@@ -177,7 +177,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" onClick={() => onAddTriangle?.()} className="h-8 w-8">
+              <Button variant="ghost" size="icon" onClick={() => onAddTriangle?.()} aria-label="Add triangle" className="h-8 w-8">
                 <Triangle className="h-4 w-4" />
               </Button>
             </TooltipTrigger>
@@ -185,7 +185,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" onClick={() => onAddLine?.()} className="h-8 w-8">
+              <Button variant="ghost" size="icon" onClick={() => onAddLine?.()} aria-label="Add line" className="h-8 w-8">
                 <Minus className="h-4 w-4" />
               </Button>
             </TooltipTrigger>
@@ -207,7 +207,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
         <div className="flex items-center gap-0.5">
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" onClick={onClone} disabled={!hasSelection} className="h-8 w-8">
+              <Button variant="ghost" size="icon" onClick={onClone} disabled={!hasSelection} aria-label="Duplicate selection" className="h-8 w-8">
                 <Copy className="h-4 w-4" />
               </Button>
             </TooltipTrigger>
@@ -215,7 +215,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" onClick={onDelete} disabled={!hasSelection} className="h-8 w-8 hover:text-destructive">
+              <Button variant="ghost" size="icon" onClick={onDelete} disabled={!hasSelection} aria-label="Delete selection" className="h-8 w-8 hover:text-destructive">
                 <Trash2 className="h-4 w-4" />
               </Button>
             </TooltipTrigger>
@@ -223,7 +223,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" onClick={onLock} disabled={!hasSelection} className="h-8 w-8">
+              <Button variant="ghost" size="icon" onClick={onLock} disabled={!hasSelection} aria-label={isLocked ? 'Unlock layer' : 'Lock layer'} aria-pressed={isLocked} className="h-8 w-8">
                 {isLocked ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
               </Button>
             </TooltipTrigger>
@@ -237,7 +237,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
         <div className="flex items-center gap-0.5">
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" onClick={onBringToFront} disabled={!hasSelection} className="h-8 w-8">
+              <Button variant="ghost" size="icon" onClick={onBringToFront} disabled={!hasSelection} aria-label="Bring to front" className="h-8 w-8">
                 <ArrowUp className="h-4 w-4" />
               </Button>
             </TooltipTrigger>
@@ -245,7 +245,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" onClick={onSendToBack} disabled={!hasSelection} className="h-8 w-8">
+              <Button variant="ghost" size="icon" onClick={onSendToBack} disabled={!hasSelection} aria-label="Send to back" className="h-8 w-8">
                 <ArrowDown className="h-4 w-4" />
               </Button>
             </TooltipTrigger>
@@ -260,7 +260,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
           <Tooltip>
             <TooltipTrigger asChild>
               <PopoverTrigger asChild>
-                <Button variant="ghost" size="sm" disabled={!hasSelection} className="h-8 gap-1 px-2">
+                <Button variant="ghost" size="sm" disabled={!hasSelection} aria-label="Align and distribute" className="h-8 gap-1 px-2">
                   <AlignLeft className="h-4 w-4" />
                   <ChevronDown className="h-3 w-3 opacity-60" />
                 </Button>
@@ -273,19 +273,19 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
             <div className="flex gap-1 mb-3">
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon" className="h-8 w-8" onClick={onAlignLeft}><AlignLeft className="h-4 w-4" /></Button>
+                  <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Align left" onClick={onAlignLeft}><AlignLeft className="h-4 w-4" /></Button>
                 </TooltipTrigger>
                 <TooltipContent>Align Left</TooltipContent>
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon" className="h-8 w-8" onClick={onAlignCenter}><AlignCenter className="h-4 w-4" /></Button>
+                  <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Align center" onClick={onAlignCenter}><AlignCenter className="h-4 w-4" /></Button>
                 </TooltipTrigger>
                 <TooltipContent>Align Center</TooltipContent>
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon" className="h-8 w-8" onClick={onAlignRight}><AlignRight className="h-4 w-4" /></Button>
+                  <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Align right" onClick={onAlignRight}><AlignRight className="h-4 w-4" /></Button>
                 </TooltipTrigger>
                 <TooltipContent>Align Right</TooltipContent>
               </Tooltip>
@@ -294,19 +294,19 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
             <div className="flex gap-1 mb-3">
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon" className="h-8 w-8" onClick={onAlignTop}><AlignStartVertical className="h-4 w-4" /></Button>
+                  <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Align top" onClick={onAlignTop}><AlignStartVertical className="h-4 w-4" /></Button>
                 </TooltipTrigger>
                 <TooltipContent>Align Top</TooltipContent>
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon" className="h-8 w-8" onClick={onAlignMiddle}><AlignCenterVertical className="h-4 w-4" /></Button>
+                  <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Align middle" onClick={onAlignMiddle}><AlignCenterVertical className="h-4 w-4" /></Button>
                 </TooltipTrigger>
                 <TooltipContent>Align Middle</TooltipContent>
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon" className="h-8 w-8" onClick={onAlignBottom}><AlignEndVertical className="h-4 w-4" /></Button>
+                  <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Align bottom" onClick={onAlignBottom}><AlignEndVertical className="h-4 w-4" /></Button>
                 </TooltipTrigger>
                 <TooltipContent>Align Bottom</TooltipContent>
               </Tooltip>
@@ -315,13 +315,13 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
             <div className="flex gap-1">
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon" className="h-8 w-8" onClick={onFlipHorizontal}><FlipHorizontal className="h-4 w-4" /></Button>
+                  <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Flip horizontal" onClick={onFlipHorizontal}><FlipHorizontal className="h-4 w-4" /></Button>
                 </TooltipTrigger>
                 <TooltipContent>Flip Horizontal</TooltipContent>
               </Tooltip>
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Button variant="ghost" size="icon" className="h-8 w-8" onClick={onFlipVertical}><FlipVertical className="h-4 w-4" /></Button>
+                  <Button variant="ghost" size="icon" className="h-8 w-8" aria-label="Flip vertical" onClick={onFlipVertical}><FlipVertical className="h-4 w-4" /></Button>
                 </TooltipTrigger>
                 <TooltipContent>Flip Vertical</TooltipContent>
               </Tooltip>
@@ -333,7 +333,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
         <div className="flex items-center gap-0.5">
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" disabled={!hasSelection} className="h-8 w-8" onClick={onGroup}>
+              <Button variant="ghost" size="icon" disabled={!hasSelection} aria-label="Group selection" className="h-8 w-8" onClick={onGroup}>
                 <Group className="h-4 w-4" />
               </Button>
             </TooltipTrigger>
@@ -341,7 +341,7 @@ export const CanvasToolbar: React.FC<CanvasToolbarProps> = ({
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button variant="ghost" size="icon" disabled={!hasSelection} className="h-8 w-8" onClick={onUngroup}>
+              <Button variant="ghost" size="icon" disabled={!hasSelection} aria-label="Ungroup selection" className="h-8 w-8" onClick={onUngroup}>
                 <Ungroup className="h-4 w-4" />
               </Button>
             </TooltipTrigger>

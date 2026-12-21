@@ -213,7 +213,7 @@ export function LayersPanel({ canvas, onLayerSelect, onLayerUpdate }: LayersPane
   }, [draggedLayer, layers, canvas, syncLayers, onLayerUpdate]);
 
   // Inline rename handlers
-  const startRename = useCallback((layer: Layer, e: React.MouseEvent) => {
+  const startRename = useCallback((layer: Layer, e: React.SyntheticEvent) => {
     e.stopPropagation();
     setRenamingId(layer.id);
     setRenameValue(layer.name);
@@ -311,13 +311,14 @@ export function LayersPanel({ canvas, onLayerSelect, onLayerUpdate }: LayersPane
           <div className="relative mt-2">
             <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted-foreground pointer-events-none" />
             <Input
+              aria-label="Search layers"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search layers..."
               className="h-7 pl-7 pr-7 text-xs"
             />
             {searchQuery && (
-              <Button variant="ghost" size="icon" className="absolute right-1 top-1/2 -translate-y-1/2 h-5 w-5"
+              <Button variant="ghost" size="icon" aria-label="Clear layer search" className="absolute right-1 top-1/2 -translate-y-1/2 h-5 w-5"
                 onClick={() => setSearchQuery('')}>
                 <X className="w-3 h-3" />
               </Button>
@@ -330,17 +331,18 @@ export function LayersPanel({ canvas, onLayerSelect, onLayerUpdate }: LayersPane
               {filteredLayers.length === 0 ? (
                 <div className="text-center py-8 text-muted-foreground">
                   <Layers className="w-8 h-8 mx-auto mb-2 opacity-20" />
-                  <p className="text-xs">{searchQuery ? 'No matching layers' : 'No layers yet'}</p>
+                  <p role="status" className="text-xs">{searchQuery ? 'No matching layers' : 'No layers yet'}</p>
                 </div>
               ) : (
                 filteredLayers.map((layer) => (
                   <div
                     key={layer.id}
+                    role="group"
+                    aria-label={`${layer.name}, ${layer.type}`}
                     draggable
                     onDragStart={() => handleDragStart(layer.id)}
                     onDragOver={handleDragOver}
                     onDrop={() => handleDrop(layer.id)}
-                    onClick={() => selectLayer(layer.id)}
                     className={cn(
                       'group flex flex-col px-2 py-1.5 rounded cursor-pointer transition-colors',
                       selectedLayerId === layer.id
@@ -371,9 +373,22 @@ export function LayersPanel({ canvas, onLayerSelect, onLayerUpdate }: LayersPane
                         />
                       ) : (
                         <span
-                          className="flex-1 text-xs truncate select-none"
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`Select ${layer.name}`}
+                          aria-pressed={selectedLayerId === layer.id}
+                          onClick={() => selectLayer(layer.id)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'Enter' || event.key === ' ') {
+                              event.preventDefault();
+                              selectLayer(layer.id);
+                            } else if (event.key === 'F2') {
+                              startRename(layer, event);
+                            }
+                          }}
+                          className="flex-1 text-xs truncate select-none rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           onDoubleClick={(e) => startRename(layer, e)}
-                          title="Double-click to rename"
+                          title="Press Enter to select; press F2 or double-click to rename"
                         >
                           {layer.name}
                         </span>
@@ -383,6 +398,8 @@ export function LayersPanel({ canvas, onLayerSelect, onLayerUpdate }: LayersPane
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <Button variant="ghost" size="sm" className="h-6 w-6 p-0 shrink-0"
+                            aria-label={`${layer.visible ? 'Hide' : 'Show'} ${layer.name}`}
+                            aria-pressed={layer.visible}
                             onClick={(e) => toggleVisibility(layer.id, e)}>
                             {layer.visible
                               ? <Eye className="w-3.5 h-3.5" />
@@ -394,6 +411,8 @@ export function LayersPanel({ canvas, onLayerSelect, onLayerUpdate }: LayersPane
                       <Tooltip>
                         <TooltipTrigger asChild>
                           <Button variant="ghost" size="sm" className="h-6 w-6 p-0 shrink-0"
+                            aria-label={`${layer.locked ? 'Unlock' : 'Lock'} ${layer.name}`}
+                            aria-pressed={layer.locked}
                             onClick={(e) => toggleLock(layer.id, e)}>
                             {layer.locked
                               ? <Lock className="w-3.5 h-3.5 text-amber-500" />
@@ -404,10 +423,11 @@ export function LayersPanel({ canvas, onLayerSelect, onLayerUpdate }: LayersPane
                       </Tooltip>
 
                       {/* More actions - shown on hover */}
-                      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button variant="ghost" size="sm" className="h-6 w-6 p-0"
+                              aria-label={`Move ${layer.name} up`}
                               onClick={(e) => moveLayerUp(layer.id, e)}>
                               <MoveUp className="w-3.5 h-3.5" />
                             </Button>
@@ -417,6 +437,7 @@ export function LayersPanel({ canvas, onLayerSelect, onLayerUpdate }: LayersPane
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button variant="ghost" size="sm" className="h-6 w-6 p-0"
+                              aria-label={`Move ${layer.name} down`}
                               onClick={(e) => moveLayerDown(layer.id, e)}>
                               <MoveDown className="w-3.5 h-3.5" />
                             </Button>
@@ -426,6 +447,7 @@ export function LayersPanel({ canvas, onLayerSelect, onLayerUpdate }: LayersPane
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button variant="ghost" size="sm" className="h-6 w-6 p-0"
+                              aria-label={`Duplicate ${layer.name}`}
                               onClick={(e) => duplicateLayer(layer.id, e)}>
                               <Copy className="w-3.5 h-3.5" />
                             </Button>
@@ -435,6 +457,7 @@ export function LayersPanel({ canvas, onLayerSelect, onLayerUpdate }: LayersPane
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button variant="ghost" size="sm" className="h-6 w-6 p-0 hover:text-destructive"
+                              aria-label={`Delete ${layer.name}`}
                               onClick={(e) => deleteLayer(layer.id, e)}>
                               <Trash2 className="w-3.5 h-3.5" />
                             </Button>

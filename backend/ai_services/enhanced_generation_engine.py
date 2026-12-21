@@ -75,7 +75,7 @@ class EnhancedGenerationEngine:
                 raise ValueError(f"Unknown category: {config.category}")
         except Exception as e:
             logger.error(f"Generation failed: {e}")
-            return self._get_fallback_structure(config)
+            return self._get_fallback_structure(config, reason=str(e))
 
     def _generate_logo(self, config: GenerationConfig) -> Dict[str, Any]:
         """Generate logos via semantic brief + deterministic centered layout."""
@@ -116,10 +116,14 @@ Return the JSON logo brief."""
             try:
                 raw = self.gateway.generate_json_response(system_prompt, user_prompt, temperature=0.55)
             except Exception as exc:
-                logger.warning('Logo spec call failed (%s); composing from prompt defaults', exc)
-                raw = {}
-            if not isinstance(raw, dict):
-                raw = {}
+                # Do not invent a successful-looking logo when providers/keys fail.
+                logger.warning('Logo spec call failed (%s); returning unavailable fallback', exc)
+                return self._get_fallback_structure(config, reason=str(exc))
+            if not isinstance(raw, dict) or not raw:
+                return self._get_fallback_structure(
+                    config,
+                    reason='Logo provider returned an empty specification',
+                )
 
             result = compose_logo(
                 raw,
@@ -130,17 +134,11 @@ Return the JSON logo brief."""
             )
             metadata = result.setdefault('metadata', {})
             metadata['strategy'] = 'logo_engine'
-            metadata['spec_received'] = bool(raw)
+            metadata['spec_received'] = True
             return result
         except Exception as e:
             logger.error(f"Logo generation failed: {e}")
-            try:
-                return compose_logo(
-                    {}, config.canvas_width, config.canvas_height,
-                    prompt=config.prompt, color_scheme=config.color_scheme,
-                )
-            except Exception:
-                return self._get_fallback_structure(config)
+            return self._get_fallback_structure(config, reason=str(e))
     
     def _generate_graphic(self, config: GenerationConfig) -> Dict[str, Any]:
         """Generate marketing graphics via semantic spec + layout engine.
@@ -190,11 +188,14 @@ Preserve any quoted headline/brand/CTA from the request exactly. Return the JSON
             try:
                 raw = self.gateway.generate_json_response(system_prompt, user_prompt, temperature=0.6)
             except Exception as exc:
-                logger.warning('Graphic spec call failed (%s); composing from prompt defaults', exc)
-                raw = {}
+                logger.warning('Graphic spec call failed (%s); returning unavailable fallback', exc)
+                return self._get_fallback_structure(config, reason=str(exc))
 
-            if not isinstance(raw, dict):
-                raw = {}
+            if not isinstance(raw, dict) or not raw:
+                return self._get_fallback_structure(
+                    config,
+                    reason='Graphic provider returned an empty specification',
+                )
 
             result = compose_graphic(
                 raw,
@@ -205,17 +206,11 @@ Preserve any quoted headline/brand/CTA from the request exactly. Return the JSON
             )
             metadata = result.setdefault('metadata', {})
             metadata['strategy'] = 'graphic_engine'
-            metadata['spec_received'] = bool(raw)
+            metadata['spec_received'] = True
             return result
         except Exception as e:
             logger.error(f"Graphic generation failed: {e}")
-            try:
-                return compose_graphic(
-                    {}, config.canvas_width, config.canvas_height,
-                    prompt=config.prompt, color_scheme=config.color_scheme,
-                )
-            except Exception:
-                return self._get_fallback_structure(config)
+            return self._get_fallback_structure(config, reason=str(e))
     
     def _generate_ui_ux(self, config: GenerationConfig) -> Dict[str, Any]:
         """Generate UI/UX via the smart router.
@@ -228,7 +223,6 @@ Preserve any quoted headline/brand/CTA from the request exactly. Return the JSON
         pushed below it - which is what shattered these layouts previously.
         """
         from .smart_router import get_smart_router, SmartConfig
-        from .layout_engine import compose_layout
 
         try:
             smart_config = SmartConfig(
@@ -243,13 +237,17 @@ Preserve any quoted headline/brand/CTA from the request exactly. Return the JSON
             router = get_smart_router(self.gateway)
             result = router.generate(smart_config)
 
+            metadata = result.setdefault('metadata', {})
+            if metadata.get('status') == 'fallback':
+                return result
+
             if not result.get('components'):
-                logger.warning('Smart router returned no components, composing default layout')
-                result = compose_layout(
-                    {}, config.canvas_width, config.canvas_height, prompt=config.prompt
+                logger.warning('Smart router returned no components')
+                return self._get_fallback_structure(
+                    config,
+                    reason='UI generation returned no components',
                 )
 
-            metadata = result.setdefault('metadata', {})
             if metadata.get('layout_mode') != 'ui_shell':
                 # Not engine geometry - fall back to the legacy correction passes.
                 result = self._normalize_component_sizes(result)
@@ -265,12 +263,7 @@ Preserve any quoted headline/brand/CTA from the request exactly. Return the JSON
             return result
         except Exception as e:
             logger.error(f"Smart UI/UX generation failed: {e}")
-            try:
-                return compose_layout(
-                    {}, config.canvas_width, config.canvas_height, prompt=config.prompt
-                )
-            except Exception:
-                return self._get_fallback_structure(config)
+            return self._get_fallback_structure(config, reason=str(e))
 
     def _generate_presentation(self, config: GenerationConfig) -> Dict[str, Any]:
         """Generate professional presentation slide layout"""
@@ -308,14 +301,14 @@ Specifications:
             result = self.gateway.generate_json_response(system_prompt, user_prompt, temperature=0.7)
             if 'components' not in result:
                 logger.warning("No components in result, using fallback")
-                return self._get_fallback_structure(config)
+                return self._get_fallback_structure(config, reason='No components in AI response')
             result = self._normalize_component_sizes(result)
             result = self._ensure_bounds(result, config, scale_to_fit=True, target_fill=0.9)
             result = self._snap_components_to_grid(result, grid_size=8)
             return result
         except Exception as e:
             logger.error(f"Presentation generation failed: {e}")
-            return self._get_fallback_structure(config)
+            return self._get_fallback_structure(config, reason=str(e))
 
     def _generate_social_media(self, config: GenerationConfig) -> Dict[str, Any]:
         """Generate high-engagement social media post layout"""
@@ -348,7 +341,9 @@ Specifications:
             result = self.gateway.generate_json_response(system_prompt, user_prompt, temperature=0.7)
             if 'components' not in result:
                 logger.warning("No components in result, using fallback")
-                return self._get_fallback_structure(config)
+                return self._get_fallback_structure(
+                    config, reason='No components in AI response'
+                )
             result = self._normalize_component_sizes(result)
             result = self._apply_placement_strategy(result, config)
             result = self._ensure_bounds(result, config, scale_to_fit=True, target_fill=0.92)
@@ -356,7 +351,7 @@ Specifications:
             return result
         except Exception as e:
             logger.error(f"Social media generation failed: {e}")
-            return self._get_fallback_structure(config)
+            return self._get_fallback_structure(config, reason=str(e))
     
     def _estimate_component_size(self, component: Dict) -> tuple:
         """Return (width, height), estimating text when size is missing/wrong."""
@@ -684,61 +679,51 @@ Specifications:
         max_y = max(c['position']['y'] + c['size']['height'] for c in use)
         return min_x, min_y, max_x, max_y
     
-    def _get_fallback_structure(self, config: Optional[GenerationConfig] = None) -> Dict[str, Any]:
-        """Get fallback structure when generation fails"""
+    def _get_fallback_structure(
+        self,
+        config: Optional[GenerationConfig] = None,
+        reason: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Honest unavailable payload — never a fake successful design."""
         width = config.canvas_width if config else 1920
         height = config.canvas_height if config else 1080
-        
+        configured = []
+        try:
+            configured = self.gateway.configured_providers()
+        except Exception:
+            configured = []
+
+        if not configured:
+            message = (
+                'No AI providers configured. Set GROQ_API_KEY, NVIDIA_API_KEY, '
+                'GOOGLE_API_KEY, NEBIOUS_API_KEY, OPENAI_API_KEY, and/or ANTHROPIC_API_KEY.'
+            )
+            code = 'ai_providers_unconfigured'
+        else:
+            message = (
+                'All AI providers failed. Check API keys and network, then retry.'
+            )
+            code = 'ai_providers_exhausted'
+
+        if reason:
+            detail = reason[:500]
+        else:
+            detail = message
+
         return {
-            "components": [
-                {
-                    "type": "text",
-                    "subtype": "header",
-                    "content": "Design Generation Failed",
-                    "position": {"x": width // 2 - 200, "y": height // 2 - 50},
-                    "size": {"width": 400, "height": 60},
-                    "style": {
-                        "fontSize": 48,
-                        "fontFamily": "Inter, Arial, sans-serif",
-                        "fontWeight": "bold",
-                        "fill": "#EF4444",
-                        "textAlign": "center"
-                    },
-                    "layer": 10
-                },
-                {
-                    "type": "text",
-                    "subtype": "message",
-                    "content": "Please check your AI configuration or try again.",
-                    "position": {"x": width // 2 - 250, "y": height // 2 + 30},
-                    "size": {"width": 500, "height": 40},
-                    "style": {
-                        "fontSize": 24,
-                        "fontFamily": "Inter, Arial, sans-serif",
-                        "fontWeight": "normal",
-                        "fill": "#6B7280",
-                        "textAlign": "center"
-                    },
-                    "layer": 10
-                },
-                {
-                    "type": "rectangle",
-                    "subtype": "background",
-                    "position": {"x": 50, "y": 50},
-                    "size": {"width": width - 100, "height": height - 100},
-                    "style": {
-                        "fill": "#F9FAFB",
-                        "stroke": "#E5E7EB",
-                        "strokeWidth": 2,
-                        "rx": 16,
-                        "ry": 16
-                    },
-                    "layer": 0
-                }
-            ],
+            "components": [],
             "metadata": {
                 "status": "fallback",
-                "message": "Generated with fallback structure due to processing error"
+                "fallback_used": True,
+                "asset_kind": "none",
+                "license_status": "no_logo_asset_generated",
+                "trademark_clearance": "not_included",
+                "code": code,
+                "message": message,
+                "detail": detail,
+                "configured_providers": configured,
+                "canvas_width": width,
+                "canvas_height": height,
             }
         }
 

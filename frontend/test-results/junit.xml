@@ -1,0 +1,30 @@
+<testsuites id="" name="" tests="6" failures="0" skipped="0" errors="0" time="72.62257799999999">
+<testsuite name="editor-release.spec.ts" timestamp="2026-12-02T08:24:53.480Z" hostname="chromium" tests="6" failures="0" skipped="0" time="61.603" errors="0">
+<testcase name="creates, edits, saves, reopens and exports an editable project" classname="editor-release.spec.ts" time="18.87">
+<system-out>
+<![CDATA[Reopened canvas pixel evidence {
+  darkPixelCount: [33m1387[39m,
+  visibleDarkPixelCount: [33m1387[39m,
+  minX: [33m104[39m,
+  minY: [33m107[39m,
+  maxX: [33m272[39m,
+  maxY: [33m136[39m,
+  width: [33m1920[39m,
+  height: [33m1080[39m,
+  rect: { x: [33m288[39m, y: [33m255[39m, width: [33m640[39m, height: [33m360[39m }
+}
+]]>
+</system-out>
+</testcase>
+<testcase name="exports the supported fixture subset and matches its rendered target within tolerance" classname="editor-release.spec.ts" time="14.034">
+</testcase>
+<testcase name="semantic edit previews a one-node diff and preserves sibling canvas objects" classname="editor-release.spec.ts" time="7.253">
+</testcase>
+<testcase name="campaign variant factory compares editable layouts and synchronizes shared copy" classname="editor-release.spec.ts" time="7.193">
+</testcase>
+<testcase name="recovers from a reproduced project timeout and preserves the document" classname="editor-release.spec.ts" time="5.753">
+</testcase>
+<testcase name="does not reveal a project to an account receiving a not-found permission response" classname="editor-release.spec.ts" time="8.5">
+</testcase>
+</testsuite>
+</testsuites>

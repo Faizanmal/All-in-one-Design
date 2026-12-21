@@ -6,6 +6,7 @@
  * conflict-free merging of concurrent edits using a Hybrid
  * Logical Clock (HLC) and LWW registers.
  */
+import { getAccessToken } from '@/lib/auth-token';
 
 // ─── Types ──────────────────────────────────────────────────────────
 
@@ -22,6 +23,7 @@ export interface CRDTOperation {
   value: unknown;
   clock: CRDTClock;
   origin: string;
+  op_id: string;
 }
 
 export interface CursorInfo {
@@ -97,6 +99,7 @@ export class CRDTProvider {
   private cursors = new Map<number, CursorInfo>();
   private peers = new Map<number, PresenceInfo>();
   private colorIndex = 0;
+  private reconnectEnabled = true;
 
   constructor(projectId: string) {
     this.projectId = projectId;
@@ -107,9 +110,15 @@ export class CRDTProvider {
   // ─── Connection ───────────────────────────────────────────────────
 
   connect(wsUrl?: string): void {
+    this.reconnectEnabled = true;
+    const token = getAccessToken();
+    if (!token) {
+      this.emit('connection_error', { code: 'authentication_required', message: 'Sign in to connect to collaboration.' });
+      return;
+    }
     const url =
       wsUrl ??
-      `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws/project/${this.projectId}/crdt/`;
+      `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.host}/ws/project/${this.projectId}/crdt/?token=${encodeURIComponent(token)}`;
 
     this.ws = new WebSocket(url);
 
@@ -119,7 +128,6 @@ export class CRDTProvider {
       // Flush pending ops
       if (this.pendingOps.length > 0) {
         this.sendBatch(this.pendingOps);
-        this.pendingOps = [];
       }
     };
 
@@ -132,9 +140,15 @@ export class CRDTProvider {
       }
     };
 
-    this.ws.onclose = () => {
+    this.ws.onclose = (event) => {
       this.emit('disconnected', null);
-      this.scheduleReconnect();
+      if ([4001, 4003, 1013].includes(event.code)) {
+        this.reconnectEnabled = false;
+        const code = event.code === 4001 ? 'authentication_required' : event.code === 4003 ? 'permission_denied' : 'feature_disabled';
+        this.emit('connection_error', { code, message: 'Collaboration connection was refused.' });
+        return;
+      }
+      if (this.reconnectEnabled) this.scheduleReconnect();
     };
 
     this.ws.onerror = () => {
@@ -143,9 +157,17 @@ export class CRDTProvider {
   }
 
   disconnect(): void {
+    this.reconnectEnabled = false;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
     this.ws?.close();
     this.ws = null;
+  }
+
+  retry(): void {
+    this.reconnectEnabled = true;
+    this.reconnectDelay = 1000;
+    this.connect();
   }
 
   private scheduleReconnect(): void {
@@ -174,6 +196,11 @@ export class CRDTProvider {
     });
   }
 
+  private submitOp(op: CRDTOperation): void {
+    this.pendingOps.push(op);
+    if (this.ws?.readyState === WebSocket.OPEN) this.send({ action: 'crdt_op', op });
+  }
+
   // ─── Public API ────────────────────────────────────────────────────
 
   /**
@@ -188,12 +215,9 @@ export class CRDTProvider {
       value,
       clock,
       origin: this.sessionId,
+      op_id: crypto.randomUUID?.() ?? `${this.sessionId}-${Date.now()}-${Math.random()}`,
     };
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.send({ action: 'crdt_op', op });
-    } else {
-      this.pendingOps.push(op);
-    }
+    this.submitOp(op);
     this.emit('local_op', op);
   }
 
@@ -209,12 +233,9 @@ export class CRDTProvider {
       value: initialProps,
       clock,
       origin: this.sessionId,
+      op_id: crypto.randomUUID?.() ?? `${this.sessionId}-${Date.now()}-${Math.random()}`,
     };
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.send({ action: 'crdt_op', op });
-    } else {
-      this.pendingOps.push(op);
-    }
+    this.submitOp(op);
     this.emit('local_op', op);
   }
 
@@ -230,12 +251,9 @@ export class CRDTProvider {
       value: null,
       clock,
       origin: this.sessionId,
+      op_id: crypto.randomUUID?.() ?? `${this.sessionId}-${Date.now()}-${Math.random()}`,
     };
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.send({ action: 'crdt_op', op });
-    } else {
-      this.pendingOps.push(op);
-    }
+    this.submitOp(op);
     this.emit('local_op', op);
   }
 
@@ -281,9 +299,10 @@ export class CRDTProvider {
 
     switch (type) {
       case 'crdt_ops': {
-        const ops = msg.ops as CRDTOperation[];
+        const ops = Array.isArray(msg.ops) ? msg.ops as CRDTOperation[] : [];
         const origin = msg.origin as string;
         if (msg.version) this.version = msg.version as number;
+        this.acknowledge(ops.map((op) => op.op_id).filter(Boolean));
         // Merge clocks
         ops.forEach((op) => {
           if (op.clock) this.clock.merge(op.clock);
@@ -291,6 +310,18 @@ export class CRDTProvider {
         this.emit('remote_ops', { ops, origin, version: this.version });
         break;
       }
+
+      case 'crdt_ack': {
+        const opIds = Array.isArray(msg.op_ids) ? msg.op_ids as string[] : [];
+        this.acknowledge(opIds);
+        if (typeof msg.version === 'number') this.version = msg.version;
+        this.emit('acknowledged', opIds);
+        break;
+      }
+
+      case 'error':
+        this.emit('connection_error', msg);
+        break;
 
       case 'snapshot':
         this.emit('snapshot', msg.data);
@@ -363,6 +394,11 @@ export class CRDTProvider {
   private emit(event: string, data: unknown): void {
     this.handlers.get(event)?.forEach((h) => h(data));
   }
+
+  private acknowledge(opIds: string[]): void {
+    const ids = new Set(opIds);
+    this.pendingOps = this.pendingOps.filter((op) => !ids.has(op.op_id));
+  }
 }
 
 // ─── React hook ──────────────────────────────────────────────────────
@@ -374,6 +410,7 @@ export function useCRDT(projectId: string | null) {
   const [connected, setConnected] = useState(false);
   const [peers, setPeers] = useState<PresenceInfo[]>([]);
   const [cursors, setCursors] = useState<CursorInfo[]>([]);
+  const [connectionError, setConnectionError] = useState<{ code?: string; message?: string } | null>(null);
 
   useEffect(() => {
     if (!projectId) return;
@@ -381,8 +418,12 @@ export function useCRDT(projectId: string | null) {
     const provider = new CRDTProvider(projectId);
     providerRef.current = provider;
 
-    provider.on('connected', () => setConnected(true));
+    provider.on('connected', () => {
+      setConnected(true);
+      setConnectionError(null);
+    });
     provider.on('disconnected', () => setConnected(false));
+    provider.on('connection_error', (error) => setConnectionError(error as { code?: string; message?: string }));
     provider.on('peer_joined', () => setPeers([...provider.getPeers().values()]));
     provider.on('peer_left', () => setPeers([...provider.getPeers().values()]));
     provider.on('cursor', () => setCursors([...provider.getCursors().values()]));
@@ -422,6 +463,8 @@ export function useCRDT(projectId: string | null) {
     connected,
     peers,
     cursors,
+    connectionError,
+    retry: () => providerRef.current?.retry(),
     setProperty,
     addElement,
     removeElement,

@@ -102,6 +102,10 @@ class UserPreferences(models.Model):
     notify_on_share = models.BooleanField(default=True)
     marketing_emails = models.BooleanField(default=False)
     weekly_digest = models.BooleanField(default=True)
+
+    # Optional behavioral product analytics. Billing/entitlement usage remains
+    # recorded independently so quotas and invoices continue to work.
+    product_analytics_opt_out = models.BooleanField(default=False)
     
     # AI Preferences
     preferred_ai_style = models.CharField(max_length=50, default='modern')

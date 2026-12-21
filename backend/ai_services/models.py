@@ -1,5 +1,6 @@
 from django.db import models
 from django.contrib.auth.models import User
+import uuid
 
 
 class AIGenerationRequest(models.Model):
@@ -23,6 +24,7 @@ class AIGenerationRequest(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='ai_requests')
     request_type = models.CharField(max_length=30, choices=REQUEST_TYPES)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    trace_id = models.UUIDField(default=uuid.uuid4, editable=False, unique=True)
     
     # Input
     prompt = models.TextField()

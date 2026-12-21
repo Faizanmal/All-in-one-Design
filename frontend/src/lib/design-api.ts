@@ -52,7 +52,15 @@ export interface Project {
   canvas_width: number;
   canvas_height: number;
   canvas_background: string;
-  design_data: Record<string, unknown>;
+  design_data: Record<string, unknown> | null;
+  design_compat?: {
+    editable: boolean;
+    message?: string;
+    warnings?: string[];
+    trace_id?: string;
+  };
+  content_revision?: number;
+  deleted_at?: string | null;
   ai_prompt: string;
   color_palette: string[];
   suggested_fonts: string[];
@@ -62,6 +70,25 @@ export interface Project {
   user_name: string;
   collaborator_names: string[];
   components: DesignComponent[];
+}
+
+/** 409 save_conflict payload from save_design */
+export interface SaveConflictError {
+  code: 'save_conflict';
+  error: string;
+  message: string;
+  retryable: boolean;
+  resolution: {
+    action: string;
+    options: string[];
+    hint: string;
+  };
+  server: {
+    content_revision: number;
+    updated_at: string | null;
+    etag: string;
+  };
+  trace_id: string;
 }
 
 export interface DesignComponent {
@@ -84,6 +111,7 @@ export interface AIGenerationRequest {
   parameters: Record<string, unknown>;
   result: Record<string, unknown> | null;
   error_message: string;
+  trace_id?: string;
   model_used: string;
   tokens_used: number | null;
   created_at: string;
@@ -133,13 +161,13 @@ export const projectsAPI = {
     return response.data;
   },
   
-  myProjects: async () => {
-    const response = await apiClient.get<Project[]>('/v1/projects/my_projects/');
+  myProjects: async (signal?: AbortSignal) => {
+    const response = await apiClient.get<Project[]>('/v1/projects/my_projects/', { signal });
     return response.data;
   },
   
-  get: async (id: number) => {
-    const response = await apiClient.get<Project>(`/v1/projects/${id}/`);
+  get: async (id: number, signal?: AbortSignal) => {
+    const response = await apiClient.get<Project>(`/v1/projects/${id}/`, { signal });
     return response.data;
   },
   
@@ -157,11 +185,50 @@ export const projectsAPI = {
     await apiClient.delete(`/v1/projects/${id}/`);
   },
   
-  saveDesign: async (id: number, design_data: Record<string, unknown>) => {
+  saveDesign: async (
+    id: number,
+    design_data: Record<string, unknown>,
+    options?: {
+      base_revision?: number;
+      force?: boolean;
+      create_version?: boolean;
+      signal?: AbortSignal;
+    }
+  ) => {
+    const body: Record<string, unknown> = { design_data };
+    if (options?.base_revision !== undefined) {
+      body.base_revision = options.base_revision;
+    }
+    if (options?.force) {
+      body.force = true;
+    }
+    if (options?.create_version !== undefined) {
+      body.create_version = options.create_version;
+    }
+    const headers: Record<string, string> = {};
+    if (options?.base_revision !== undefined) {
+      headers['If-Match'] = `rev-${options.base_revision}`;
+    }
     const response = await apiClient.post<Project>(
       `/v1/projects/${id}/save_design/`,
-      { design_data }
+      body,
+      { headers, signal: options?.signal }
     );
+    return response.data;
+  },
+
+  createBackup: async (id: number) => {
+    const response = await apiClient.post(`/v1/projects/${id}/create_backup/`);
+    return response.data;
+  },
+
+  restoreBackup: async (filename: string) => {
+    const response = await apiClient.post(`/v1/projects/restore_backup/`, { filename });
+    return response.data;
+  },
+
+  recoverProject: async (id: number) => {
+    const response = await apiClient.post(`/v1/projects/${id}/recover/`);
     return response.data;
   },
   
@@ -229,11 +296,12 @@ export const aiAPI = {
     company_name: string;
     industry?: string;
     style?: string;
+    vision?: string;
     colors?: string[];
     canvas_width?: number;
     canvas_height?: number;
-  }) => {
-    const response = await apiClient.post('/ai/generate-logo/', params);
+  }, signal?: AbortSignal) => {
+    const response = await apiClient.post('/ai/generate-logo/', params, { signal });
     return response.data;
   },
   
@@ -250,10 +318,15 @@ export const aiAPI = {
     return response.data;
   },
   
-  refineDesign: async (current_design: Record<string, unknown>, refinement_instruction: string) => {
+  refineDesign: async (
+    current_design: Record<string, unknown>,
+    refinement_instruction: string,
+    target_ids?: string[],
+  ) => {
     const response = await apiClient.post('/ai/refine-design/', {
       current_design,
       refinement_instruction,
+      ...(target_ids ? { target_ids } : {}),
     });
     return response.data;
   },

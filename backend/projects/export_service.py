@@ -236,52 +236,57 @@ class ExportService:
             comp_type = component.get('type')
             
             if comp_type == 'text':
-                ExportService._add_text_to_pdf(pdf, component)
+                ExportService._add_text_to_pdf(pdf, component, height)
             elif comp_type == 'rectangle':
-                ExportService._add_rect_to_pdf(pdf, component)
+                ExportService._add_rect_to_pdf(pdf, component, height)
             elif comp_type == 'circle':
-                ExportService._add_circle_to_pdf(pdf, component)
+                ExportService._add_circle_to_pdf(pdf, component, height)
         
         pdf.save()
         buffer.seek(0)
         return buffer.getvalue()
     
     @staticmethod
-    def _add_text_to_pdf(pdf, component: Dict):
+    def _add_text_to_pdf(pdf, component: Dict, canvas_height: int):
         """Add text to PDF"""
         text = component.get('text', '')
         position = component.get('position', {'x': 0, 'y': 0})
         style = component.get('style', {})
         
         x = position.get('x', 0)
-        y = position.get('y', 0)
         font_size = int(style.get('fontSize', '16px').replace('px', ''))
+        y = canvas_height - position.get('y', 0) - font_size
         
         pdf.setFont("Helvetica", font_size)
+        color = ExportService._hex_to_rgb_tuple(style.get('color', '#000000'))
+        pdf.setFillColorRGB(*(channel / 255 for channel in color))
         pdf.drawString(x, y, text)
     
     @staticmethod
-    def _add_rect_to_pdf(pdf, component: Dict):
+    def _add_rect_to_pdf(pdf, component: Dict, canvas_height: int):
         """Add rectangle to PDF"""
         position = component.get('position', {'x': 0, 'y': 0})
         size = component.get('size', {'width': 100, 'height': 100})
         
         x = position.get('x', 0)
-        y = position.get('y', 0)
         width = size.get('width', 100)
         height = size.get('height', 100)
-        
+        y = canvas_height - position.get('y', 0) - height
+        color = ExportService._hex_to_rgb_tuple(component.get('style', {}).get('backgroundColor', '#000000'))
+        pdf.setFillColorRGB(*(channel / 255 for channel in color))
         pdf.rect(x, y, width, height, fill=1)
     
     @staticmethod
-    def _add_circle_to_pdf(pdf, component: Dict):
+    def _add_circle_to_pdf(pdf, component: Dict, canvas_height: int):
         """Add circle to PDF"""
         position = component.get('position', {'x': 0, 'y': 0})
         radius = component.get('radius', 50)
         
         x = position.get('x', 0) + radius
-        y = position.get('y', 0) + radius
+        y = canvas_height - position.get('y', 0) - radius
         
+        color = ExportService._hex_to_rgb_tuple(component.get('style', {}).get('backgroundColor', '#000000'))
+        pdf.setFillColorRGB(*(channel / 255 for channel in color))
         pdf.circle(x, y, radius, fill=1)
     
     @staticmethod

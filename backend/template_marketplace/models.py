@@ -1,5 +1,6 @@
 from django.db import models
 from django.contrib.auth.models import User
+from django.conf import settings
 from django.core.validators import MinValueValidator, MaxValueValidator
 from decimal import Decimal
 
@@ -44,9 +45,16 @@ class MarketplaceTemplate(models.Model):
         ('paid', 'Paid'),
         ('subscription', 'Subscription Only'),
     )
+
+    LICENSE_TYPES = (
+        ('standard', 'Legacy standard (terms not snapshotted)'),
+        ('personal', 'Personal use'),
+        ('commercial', 'Commercial use'),
+        ('extended', 'Extended commercial use'),
+    )
     
     # Creator
-    creator = models.ForeignKey(User, on_delete=models.CASCADE, related_name='marketplace_templates')
+    creator = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='marketplace_templates')
     
     # Basic info
     title = models.CharField(max_length=255)
@@ -91,7 +99,7 @@ class MarketplaceTemplate(models.Model):
     is_editors_choice = models.BooleanField(default=False)
     
     # Licensing
-    license_type = models.CharField(max_length=50, default='standard')
+    license_type = models.CharField(max_length=50, choices=LICENSE_TYPES, default='standard')
     commercial_use = models.BooleanField(default=True)
     
     # Timestamps
@@ -164,7 +172,7 @@ class TemplateReview(models.Model):
 
 class TemplatePurchase(models.Model):
     """Record of template purchases"""
-    template = models.ForeignKey(MarketplaceTemplate, on_delete=models.CASCADE, related_name='purchases')
+    template = models.ForeignKey(MarketplaceTemplate, on_delete=models.PROTECT, related_name='purchases')
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='template_purchases')
     
     # Payment
@@ -175,6 +183,12 @@ class TemplatePurchase(models.Model):
     
     # Status
     status = models.CharField(max_length=20, default='completed')
+
+    # Blank snapshots mark pre-migration records whose original terms are unknown.
+    license_type_snapshot = models.CharField(max_length=50, blank=True)
+    commercial_use_snapshot = models.BooleanField(null=True, blank=True)
+    license_terms_version = models.PositiveSmallIntegerField(null=True, blank=True)
+    license_terms_snapshot = models.TextField(blank=True)
     
     # Refund
     refunded = models.BooleanField(default=False)
@@ -202,6 +216,42 @@ class TemplateFavorite(models.Model):
     
     def __str__(self):
         return f"{self.user.username} favorited {self.template.title}"
+
+
+class TemplateLicenseGrant(models.Model):
+    """Immutable record of the license terms accepted when a copy is created."""
+    template = models.ForeignKey(MarketplaceTemplate, on_delete=models.PROTECT, related_name='license_grants')
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='template_license_grants')
+    project = models.ForeignKey('projects.Project', null=True, blank=True, on_delete=models.SET_NULL, related_name='template_license_grants')
+    template_title_snapshot = models.CharField(max_length=255)
+    license_type_snapshot = models.CharField(max_length=50)
+    commercial_use_snapshot = models.BooleanField()
+    license_terms_version = models.PositiveSmallIntegerField(default=1)
+    license_terms_snapshot = models.TextField()
+    request_key = models.UUIDField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(fields=['user', 'request_key'], name='uniq_user_template_use_request_key'),
+        ]
+
+
+class TemplateModerationEvent(models.Model):
+    """Auditable moderation transitions; deleting an account/template keeps history."""
+    ACTIONS = [('approved', 'Approved'), ('rejected', 'Rejected'), ('suspended', 'Suspended'), ('reinstated', 'Reinstated')]
+    template = models.ForeignKey(MarketplaceTemplate, null=True, blank=True, on_delete=models.SET_NULL, related_name='moderation_events')
+    template_title_snapshot = models.CharField(max_length=255)
+    moderator = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='template_moderation_events')
+    action = models.CharField(max_length=20, choices=ACTIONS)
+    from_status = models.CharField(max_length=20)
+    to_status = models.CharField(max_length=20)
+    reason = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
 
 
 class CreatorProfile(models.Model):

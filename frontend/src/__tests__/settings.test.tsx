@@ -30,12 +30,12 @@ vi.mock('@/lib/auth-context', () => ({
 
 import SettingsPage from '@/app/settings/page';
 import api from '@/lib/design-api';
-vi.mock('@/lib/design-api', () => ({ default: { get: vi.fn(), patch: vi.fn(), post: vi.fn() } }));
+vi.mock('@/lib/design-api', () => ({ default: { get: vi.fn(), patch: vi.fn(), post: vi.fn(), delete: vi.fn() } }));
 
 describe('SettingsPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.get).mockImplementation(async url => ({ data: url.includes('preferences') ? { theme: 'system', auto_save: true, email_notifications: true } : { first_name: 'Test', last_name: 'User', company: '', email: 'test@example.com', avatar_url: '' } }));
+    vi.mocked(api.get).mockImplementation(async url => ({ data: url.includes('preferences') ? { theme: 'system', auto_save: true, email_notifications: true, product_analytics_opt_out: false } : { first_name: 'Test', last_name: 'User', company: '', email: 'test@example.com', avatar_url: '' } }));
   });
 
   it('renders the settings page', () => {
@@ -105,5 +105,55 @@ describe('SettingsPage', () => {
       await user.click(securityTab);
     }
     expect(true).toBe(true);
+  });
+
+  it('saves the explicit product analytics opt-out to preferences', async () => {
+    const user = userEvent.setup();
+    render(<SettingsPage />);
+    await user.click(await screen.findByRole('tab', { name: 'Privacy' }));
+    const toggle = await screen.findByRole('checkbox', { name: /product analytics/i });
+    await user.click(toggle);
+    vi.mocked(api.patch).mockResolvedValue({ data: {} });
+    await user.click(screen.getByRole('button', { name: 'Save privacy choice' }));
+    await screen.findByText(/Existing optional analytics history has been cleared/i);
+    expect(api.patch).toHaveBeenCalledWith('/v1/auth/preferences/', { product_analytics_opt_out: true });
+  });
+
+  it('deletes analytics history from Privacy and reports the retained billing boundary', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    vi.mocked(api.delete).mockResolvedValue({ data: { deleted: true } });
+    render(<SettingsPage />);
+    await user.click(await screen.findByRole('tab', { name: 'Privacy' }));
+    await user.click(screen.getByRole('button', { name: 'Delete analytics data' }));
+    expect(await screen.findByRole('status')).toHaveTextContent(/Analytics history deleted/);
+    expect(api.delete).toHaveBeenCalledWith('/v1/analytics/privacy/data/');
+    expect(screen.getByLabelText('product analytics opt out')).toBeChecked();
+  });
+
+  it('downloads the account-scoped analytics export as JSON', async () => {
+    const user = userEvent.setup();
+    const originalCreate = Object.getOwnPropertyDescriptor(URL, 'createObjectURL');
+    const originalRevoke = Object.getOwnPropertyDescriptor(URL, 'revokeObjectURL');
+    const createUrl = vi.fn(() => 'blob:analytics-export');
+    const revokeUrl = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: createUrl });
+    Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, value: revokeUrl });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    vi.mocked(api.get).mockImplementation(async url => url.includes('analytics/privacy/export')
+      ? { data: { schema_version: 1, events: [] } }
+      : { data: url.includes('preferences') ? { theme: 'system', product_analytics_opt_out: false } : { first_name: 'Test', last_name: 'User', company: '', email: 'test@example.com', avatar_url: '' } });
+    render(<SettingsPage />);
+    await user.click(await screen.findByRole('tab', { name: 'Privacy' }));
+    await user.click(screen.getByRole('button', { name: 'Export my analytics data' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Your analytics export is ready.');
+    expect(api.get).toHaveBeenCalledWith('/v1/analytics/privacy/export/');
+    expect(createUrl).toHaveBeenCalledWith(expect.objectContaining({ type: 'application/json' }));
+    expect(click).toHaveBeenCalled();
+    expect(revokeUrl).toHaveBeenCalledWith('blob:analytics-export');
+    if (originalCreate) Object.defineProperty(URL, 'createObjectURL', originalCreate);
+    else Reflect.deleteProperty(URL, 'createObjectURL');
+    if (originalRevoke) Object.defineProperty(URL, 'revokeObjectURL', originalRevoke);
+    else Reflect.deleteProperty(URL, 'revokeObjectURL');
   });
 });

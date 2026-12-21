@@ -15,9 +15,8 @@ from .serializers import (
     AIUsageMetricsSerializer,
     DailyUsageStatsSerializer
 )
-import logging
-
-logger = logging.getLogger('analytics')
+from .event_schema import TrackActivitySerializer
+from .privacy import run_with_product_analytics_consent
 
 
 class UserActivityViewSet(viewsets.ReadOnlyModelViewSet):
@@ -145,7 +144,14 @@ def dashboard_stats(request):
     total_assets += managed_assets.count()
     storage_used += managed_assets.aggregate(total=Sum('file_size'))['total'] or 0
     
+    from accounts.models import UserPreferences
+    privacy, _ = UserPreferences.objects.get_or_create(user=user)
     response_data = {
+        'privacy': {
+            'product_analytics_opt_out': privacy.product_analytics_opt_out,
+            'product_analytics_source': 'saved activity events and daily project summaries',
+            'billing_usage_retained': True,
+        },
         'projects': {
             'total': total_projects,
             'this_week': projects_this_week,
@@ -167,12 +173,6 @@ def dashboard_stats(request):
         'daily_chart_data': DailyUsageStatsSerializer(daily_stats, many=True).data,
     }
     
-    logger.info('Dashboard stats requested', extra={
-        'user': user.username,
-        'projects': total_projects,
-        'ai_requests_month': ai_usage_month['requests'],
-    })
-    
     return Response(response_data)
 
 
@@ -192,6 +192,16 @@ def project_analytics(request, project_id):
             status=status.HTTP_404_NOT_FOUND
         )
     
+    from accounts.models import UserPreferences
+    preferences, _ = UserPreferences.objects.get_or_create(user=request.user)
+    if preferences.product_analytics_opt_out:
+        return Response({
+            'analytics': None, 'recent_activities': [], 'ai_generations': AIUsageMetrics.objects.filter(
+                user=request.user, project=project,
+            ).count(),
+            'product_analytics_opt_out': True,
+        })
+
     analytics, created = ProjectAnalytics.objects.get_or_create(project=project)
     
     # Get activity timeline
@@ -225,40 +235,87 @@ def track_activity(request):
         "metadata": {"project_id": 123, "format": "pdf"}
     }
     """
-    activity_type = request.data.get('activity_type')
-    metadata = request.data.get('metadata', {})
-    duration_ms = request.data.get('duration_ms')
-    
-    if not activity_type:
-        return Response(
-            {'error': 'activity_type is required'},
-            status=status.HTTP_400_BAD_REQUEST
-        )
-    
-    # Get client IP
-    x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-    if x_forwarded_for:
-        ip = x_forwarded_for.split(',')[0]
-    else:
-        ip = request.META.get('REMOTE_ADDR')
-    
-    activity = UserActivity.objects.create(
-        user=request.user,
-        activity_type=activity_type,
-        metadata=metadata,
-        duration_ms=duration_ms,
-        ip_address=ip,
-        user_agent=request.META.get('HTTP_USER_AGENT', ''),
-    )
-    
-    logger.info('Activity tracked', extra={
-        'user': request.user.username,
-        'activity_type': activity_type,
-        'metadata': metadata,
-    })
-    
+    serializer = TrackActivitySerializer(data=request.data)
+    if not serializer.is_valid():
+        return Response({
+            'error': 'activity_event_invalid',
+            'details': serializer.errors,
+            'trace_id': request.META.get('HTTP_X_REQUEST_ID'),
+        }, status=status.HTTP_400_BAD_REQUEST)
+
+    event_type = serializer.validated_data['activity_type']
+    metadata = dict(serializer.validated_data.get('metadata', {}))
+    project_id = metadata.get('project_id')
+    workspace_id = metadata.get('workspace_id')
+    trace_id = request.META.get('HTTP_X_REQUEST_ID')
+    if project_id is not None:
+        from projects.models import Project
+        from projects.object_access import can, filter_visible_projects, denial_http_status, decide
+        project = filter_visible_projects(Project.objects.all(), request.user).filter(pk=project_id).first()
+        if not project:
+            return Response({'error': 'Project not found', 'code': 'object_not_found', 'trace_id': trace_id}, status=404)
+        required_action = {
+            'project_update': 'edit', 'design_edit': 'edit',
+            'project_delete': 'delete', 'project_export': 'export',
+            'collaboration_invite': 'manage_collaborators',
+            'brand_component_reuse': 'edit',
+        }.get(event_type, 'view')
+        if not can(request.user, project, required_action):
+            decision = decide(request.user, project, required_action)
+            return Response(decision.as_error_body(trace_id), status=denial_http_status(decision))
+        actual_workspace_id = str(project.workspace_id) if project.workspace_id else None
+        if workspace_id and workspace_id != actual_workspace_id:
+            return Response({'error': 'Workspace scope does not match project', 'code': 'invalid_scope', 'trace_id': trace_id}, status=404)
+        if actual_workspace_id:
+            metadata['workspace_id'] = actual_workspace_id
+    elif workspace_id:
+        from teams.models import WorkspaceMembership
+        membership = WorkspaceMembership.objects.filter(
+            workspace_id=workspace_id, workspace__is_active=True,
+            user=request.user, is_active=True,
+        ).exists()
+        if not membership:
+            return Response({'error': 'Workspace not found', 'code': 'invalid_scope', 'trace_id': trace_id}, status=404)
+
+    result = {}
+    def create_event():
+        defaults = {
+            'activity_type': serializer.validated_data['activity_type'],
+            'metadata': metadata,
+            'duration_ms': serializer.validated_data.get('duration_ms'),
+        }
+        key = serializer.validated_data.get('idempotency_key')
+        if key:
+            result['activity'], result['created'] = UserActivity.objects.get_or_create(
+                user=request.user, idempotency_key=key, defaults=defaults,
+            )
+            existing = result['activity']
+            result['key_conflict'] = not result['created'] and (
+                existing.activity_type != defaults['activity_type'] or existing.metadata != defaults['metadata']
+                or existing.duration_ms != defaults['duration_ms']
+            )
+        else:
+            result['activity'] = UserActivity.objects.create(user=request.user, **defaults)
+            result['created'] = True
+
+    accepted = run_with_product_analytics_consent(request.user, create_event)
+    if not accepted:
+        return Response({
+            'accepted': False,
+            'reason': 'product_analytics_opt_out',
+            'trace_id': trace_id,
+        }, status=status.HTTP_202_ACCEPTED)
+    if result.get('key_conflict'):
+        return Response({
+            'error': 'idempotency_key_reused',
+            'code': 'idempotency_key_conflict',
+            'trace_id': trace_id,
+        }, status=status.HTTP_409_CONFLICT)
+    activity = result['activity']
     return Response({
+        'accepted': True,
         'id': activity.id,
         'activity_type': activity.activity_type,
         'timestamp': activity.timestamp,
-    })
+        'trace_id': trace_id,
+    }, status=status.HTTP_201_CREATED if result['created'] else status.HTTP_200_OK)

@@ -9,6 +9,10 @@ Logical Clock.
 
 import uuid
 import logging
+import json
+import math
+import time
+from django.conf import settings
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from channels.db import database_sync_to_async
 
@@ -45,26 +49,33 @@ class CRDTCollaborationConsumer(AsyncJsonWebsocketConsumer):
     """
 
     async def connect(self):
+        self.joined = False
         self.user = self.scope['user']
         self.project_id = self.scope['url_route']['kwargs']['project_id']
         self.room = f'crdt_{self.project_id}'
         self.session_id = str(uuid.uuid4())
 
-        if self.user.is_anonymous:
-            await self.close()
+        if not getattr(settings, 'REALTIME_CRDT_ENABLED', False):
+            await self.close(code=1013)
+            return
+
+        if not self.user or self.user.is_anonymous:
+            await self.close(code=4001)
             return
 
         has_access = await self._check_access()
         if not has_access:
-            await self.close()
+            await self.close(code=4003)
             return
 
         # Join channel group
         await self.channel_layer.group_add(self.room, self.channel_name)
+        self.joined = True
         await self.accept()
 
-        # Get (or create) the CRDT document for this project
-        self.doc = CRDTDocumentStore.get_or_create(self.project_id)
+        # The cache backend is Redis in production so worker restarts and reconnects
+        # load the same snapshot and operation log.
+        self.doc = await self._load_document()
 
         # Initialise per-session HLC
         self.clock = CRDTClock(node_id=self.session_id)
@@ -93,20 +104,42 @@ class CRDTCollaborationConsumer(AsyncJsonWebsocketConsumer):
         )
 
     async def disconnect(self, close_code):
-        await self.channel_layer.group_send(self.room, {
-            'type': 'presence.left',
-            'user_id': self.user.id,
-            'username': self.user.username,
-            'session_id': self.session_id,
-        })
-        await self.channel_layer.group_discard(self.room, self.channel_name)
+        if getattr(self, 'joined', False):
+            if getattr(self, 'user', None) and self.user.is_authenticated:
+                await self.channel_layer.group_send(self.room, {
+                    'type': 'presence.left',
+                    'user_id': self.user.id,
+                    'username': self.user.username,
+                    'session_id': self.session_id,
+                })
+            await self.channel_layer.group_discard(self.room, self.channel_name)
 
     # ------------------------------------------------------------------
     # Receive dispatcher
     # ------------------------------------------------------------------
 
+    async def receive(self, text_data=None, bytes_data=None):
+        """Reject malformed or oversized frames with a recoverable protocol error."""
+        if text_data is None or len(text_data) > 1_100_000:
+            await self._send_error('invalid_message', 'Message is missing or exceeds the 1 MiB limit')
+            return
+        try:
+            content = json.loads(text_data)
+        except (TypeError, ValueError):
+            await self._send_error('invalid_message', 'Message must contain valid JSON')
+            return
+        await self.receive_json(content)
+
     async def receive_json(self, content: dict, **kwargs):
+        if not isinstance(content, dict):
+            await self._send_error('invalid_message', 'Message must be a JSON object')
+            return
         action = content.get('action', '')
+
+        if action != 'ping' and not await self._check_access():
+            await self._send_error('permission_denied', 'Room access was revoked')
+            await self.close(code=4003)
+            return
 
         handlers = {
             'crdt_op': self._handle_crdt_op,
@@ -120,39 +153,100 @@ class CRDTCollaborationConsumer(AsyncJsonWebsocketConsumer):
 
         handler = handlers.get(action)
         if handler:
-            await handler(content)
+            if action in {'crdt_op', 'crdt_batch'} and not await self._check_edit():
+                await self._send_error('permission_denied', 'Edit access was revoked or this account is view-only')
+                return
+            try:
+                await handler(content)
+            except (TypeError, ValueError, KeyError, OverflowError) as exc:
+                logger.warning('Rejected malformed CRDT request for project %s: %s', self.project_id, exc)
+                await self._send_error('invalid_operation', 'The collaboration operation is invalid')
+            except Exception:
+                trace_id = str(uuid.uuid4())
+                logger.exception('CRDT operation failed trace_id=%s project=%s', trace_id, self.project_id)
+                await self._send_error('operation_failed', 'Could not apply collaboration operation', trace_id)
+        else:
+            await self._send_error('unknown_action', 'Unknown collaboration action')
+
+    async def _send_error(self, code: str, message: str, trace_id: str | None = None):
+        await self.send_json({
+            'type': 'error',
+            'code': code,
+            'message': message,
+            'trace_id': trace_id or str(uuid.uuid4()),
+        })
+
+    @staticmethod
+    def _parse_operation(raw: dict) -> CRDTOperation:
+        if not isinstance(raw, dict):
+            raise ValueError('operation must be an object')
+        op = CRDTOperation.from_dict(raw)
+        if op.op_type not in {'set', 'delete', 'add_element', 'remove_element'}:
+            raise ValueError('unsupported operation')
+        if not op.element_id or len(op.element_id) > 128:
+            raise ValueError('invalid element id')
+        if op.op_type in {'set', 'delete'} and (not op.prop or len(op.prop) > 128):
+            raise ValueError('invalid property')
+        if op.op_type == 'add_element' and not isinstance(op.value, dict):
+            raise ValueError('add operation requires object properties')
+        try:
+            encoded = json.dumps(op.value, allow_nan=False, separators=(',', ':'))
+        except (TypeError, ValueError) as exc:
+            raise ValueError('operation value must be valid JSON') from exc
+        if len(encoded) > 262144:
+            raise ValueError('operation payload exceeds 256 KiB')
+        clock = raw.get('clock')
+        if not isinstance(clock, dict):
+            raise ValueError('invalid operation clock')
+        physical, logical = clock.get('physical'), clock.get('logical')
+        if (not isinstance(physical, (int, float)) or not math.isfinite(physical)
+                or physical < 0 or physical > (time.time() + 300) * 1000
+                or not isinstance(logical, int) or logical < 0):
+            raise ValueError('invalid operation clock')
+        # Older clients did not send operation IDs. Accept them for wire
+        # compatibility, but generate a non-replayable ID for this delivery.
+        if not op.op_id:
+            op.op_id = str(uuid.uuid4())
+        if len(op.op_id) > 128:
+            raise ValueError('operation id is too long')
+        return op
 
     # ------------------------------------------------------------------
     # CRDT handlers
     # ------------------------------------------------------------------
 
     async def _handle_crdt_op(self, content: dict):
-        op_dict = content.get('op', {})
-        op = CRDTOperation.from_dict(op_dict)
+        op = self._parse_operation(content.get('op'))
         op.origin = self.session_id
 
         # Merge clocks
         self.clock = self.clock.merge(op.clock)
         op.clock = self.clock.tick()
 
-        changed = self.doc.apply(op)
-        if changed:
+        applied, self.doc = await self._apply_operations([op])
+        if applied:
             await self.channel_layer.group_send(self.room, {
                 'type': 'crdt.broadcast',
-                'ops': [op.to_dict()],
+                'ops': [item.to_dict() for item in applied],
                 'version': self.doc.version,
                 'origin': self.session_id,
             })
+        else:
+            await self.send_json({'type': 'crdt_ack', 'op_ids': [op.op_id], 'version': self.doc.version})
 
     async def _handle_crdt_batch(self, content: dict):
         raw_ops = content.get('ops', [])
-        ops = [CRDTOperation.from_dict(d) for d in raw_ops]
+        if not isinstance(raw_ops, list) or not raw_ops or len(raw_ops) > 100:
+            raise ValueError('batch must contain 1 to 100 operations')
+        if len(json.dumps(raw_ops, allow_nan=False, separators=(',', ':'))) > 1_000_000:
+            raise ValueError('batch payload exceeds 1 MiB')
+        ops = [self._parse_operation(d) for d in raw_ops]
         for op in ops:
             op.origin = self.session_id
             self.clock = self.clock.merge(op.clock)
             op.clock = self.clock.tick()
 
-        applied = self.doc.apply_batch(ops)
+        applied, self.doc = await self._apply_operations(ops)
         if applied:
             await self.channel_layer.group_send(self.room, {
                 'type': 'crdt.broadcast',
@@ -160,9 +254,17 @@ class CRDTCollaborationConsumer(AsyncJsonWebsocketConsumer):
                 'version': self.doc.version,
                 'origin': self.session_id,
             })
+        await self.send_json({
+            'type': 'crdt_ack',
+            'op_ids': [op.op_id for op in ops],
+            'version': self.doc.version,
+        })
 
     async def _handle_sync_request(self, content: dict):
         since = content.get('since_version', 0)
+        if not isinstance(since, int) or since < 0:
+            raise ValueError('since_version must be a non-negative integer')
+        self.doc = await self._load_document()
         ops = self.doc.ops_since(since)
         await self.send_json({
             'type': 'crdt_ops',
@@ -171,6 +273,7 @@ class CRDTCollaborationConsumer(AsyncJsonWebsocketConsumer):
         })
 
     async def _handle_snapshot_request(self, _content: dict):
+        self.doc = await self._load_document()
         await self.send_json({
             'type': 'snapshot',
             'data': self.doc.snapshot(),
@@ -203,6 +306,9 @@ class CRDTCollaborationConsumer(AsyncJsonWebsocketConsumer):
 
     async def crdt_broadcast(self, event: dict):
         """Forward CRDT ops to all clients (including origin for ack)."""
+        if not await self._check_access():
+            await self.close(code=4003)
+            return
         await self.send_json({
             'type': 'crdt_ops',
             'ops': event['ops'],
@@ -210,7 +316,16 @@ class CRDTCollaborationConsumer(AsyncJsonWebsocketConsumer):
             'origin': event.get('origin', ''),
         })
 
+    async def workspace_access_revoked(self, event: dict):
+        if int(event.get('user_id', -1)) != self.user.id:
+            return
+        await self._send_error('workspace_access_revoked', 'Workspace access was removed.')
+        await self.close(code=4003)
+
     async def cursor_broadcast(self, event: dict):
+        if not await self._check_access():
+            await self.close(code=4003)
+            return
         if event.get('session_id') != self.session_id:
             await self.send_json({
                 'type': 'cursor_update',
@@ -220,6 +335,9 @@ class CRDTCollaborationConsumer(AsyncJsonWebsocketConsumer):
             })
 
     async def presence_joined(self, event: dict):
+        if not await self._check_access():
+            await self.close(code=4003)
+            return
         if event.get('session_id') != self.session_id:
             await self.send_json({
                 'type': 'user_joined',
@@ -228,6 +346,9 @@ class CRDTCollaborationConsumer(AsyncJsonWebsocketConsumer):
             })
 
     async def presence_left(self, event: dict):
+        if not await self._check_access():
+            await self.close(code=4003)
+            return
         await self.send_json({
             'type': 'user_left',
             'user_id': event['user_id'],
@@ -235,6 +356,9 @@ class CRDTCollaborationConsumer(AsyncJsonWebsocketConsumer):
         })
 
     async def presence_update(self, event: dict):
+        if not await self._check_access():
+            await self.close(code=4003)
+            return
         if event.get('session_id') != self.session_id:
             await self.send_json({
                 'type': 'presence_update',
@@ -250,7 +374,21 @@ class CRDTCollaborationConsumer(AsyncJsonWebsocketConsumer):
     @database_sync_to_async
     def _check_access(self) -> bool:
         from .models import Project
-        return Project.objects.filter(
-            id=self.project_id,
-            user=self.user,
-        ).exists()
+        from .object_access import can
+        project = Project.objects.filter(id=self.project_id).first()
+        return bool(project and can(self.user, project, 'join_room'))
+
+    @database_sync_to_async
+    def _load_document(self):
+        return CRDTDocumentStore.get_or_create(self.project_id)
+
+    @database_sync_to_async
+    def _apply_operations(self, operations):
+        return CRDTDocumentStore.apply_batch(self.project_id, operations)
+
+    @database_sync_to_async
+    def _check_edit(self) -> bool:
+        from .models import Project
+        from .object_access import can
+        project = Project.objects.filter(id=self.project_id).first()
+        return bool(project and can(self.user, project, 'edit_room'))

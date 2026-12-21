@@ -92,9 +92,11 @@ export const featureWorkspaces: Record<string, WorkspaceConfig> = {
   ] },
   'whitelabel': { title: 'White Label & Agency', description: 'Save agency branding, upload logos, verify custom domains, and manage client access.', parent: { key: 'agency', label: 'Agency', endpoint: '/v1/whitelabel/agencies/' }, resources: [
     resource('Agencies & branding', '/v1/whitelabel/agencies/', ['name', 'slug', 'description', 'email', 'website', 'logo', 'logo_dark', 'favicon', 'primary_color', 'secondary_color', 'accent_color', 'custom_domain', 'white_label_enabled', 'remove_branding', 'custom_email_templates'], [action('Verify domain', 'verify_domain/')]),
-    resource('Clients', '/v1/whitelabel/agencies/:parent/clients/', ['agency', 'name', 'email', 'company', 'phone', 'notes', 'portal_enabled'], [action('Generate portal link', 'generate_portal_link/')]),
+    resource('Clients', '/v1/whitelabel/agencies/:parent/clients/', ['agency', 'name', 'email', 'company', 'phone', 'notes', 'portal_enabled'], [action('Generate portal link', 'generate_portal_link/'), action('Revoke portal link', 'revoke_portal_link/')]),
+    { ...resource('Client portal settings', '/v1/whitelabel/agencies/:parent/portals/', ['client_name', 'is_active', 'token_expires', 'welcome_message', 'visible_projects', 'allow_comments', 'allow_approvals']), singleton: true },
     resource('Brand libraries', '/v1/whitelabel/agencies/:parent/brand-libraries/'),
     { ...resource('Client feedback', '/v1/whitelabel/agencies/:parent/feedback/', undefined, [action('Resolve', 'resolve/')]), readOnly: true },
+    { ...resource('Approval audit trail', '/v1/whitelabel/agencies/:parent/approvals/', ['client_name', 'project_name', 'revision_number', 'revision_hash', 'decision', 'message', 'reviewer_name', 'reviewer_email', 'trace_id', 'created_at']), readOnly: true },
   ] },
   'brand-kit': { title: 'Brand Kit', description: 'Save brand colors and typography as design tokens, upload logos, and maintain brand guidelines.', parent: { key: 'design_system', label: 'Design system', endpoint: '/v1/design-systems/systems/' }, resources: [
     resource('Design systems & logos', '/v1/design-systems/systems/', ['name', 'description', 'version', 'logo', 'favicon', 'is_public']),

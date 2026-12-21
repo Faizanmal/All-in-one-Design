@@ -121,7 +121,8 @@ class DesignSystemDetailSerializer(serializers.ModelSerializer):
 class DesignSystemCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = DesignSystem
-        fields = ['name', 'description', 'team', 'is_public', 'tags', 'version', 'logo', 'favicon']
+        fields = ['id', 'name', 'description', 'team', 'is_public', 'tags', 'version', 'logo', 'favicon']
+        read_only_fields = ['id']
 
 
 class DesignSystemExportSerializer(serializers.ModelSerializer):

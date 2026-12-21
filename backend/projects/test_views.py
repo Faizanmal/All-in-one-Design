@@ -62,8 +62,10 @@ class TestProjectViewSet:
 
     def test_delete_project(self, auth_client, project):
         response = auth_client.delete(f'/api/v1/projects/{project.id}/')
-        assert response.status_code in [204, 200]
-        assert not Project.objects.filter(id=project.id).exists()
+        assert response.status_code == status.HTTP_200_OK
+        project.refresh_from_db()
+        assert project.deleted_at is not None
+        assert response.data['code'] == 'project_soft_deleted'
 
     def test_list_projects_unauthenticated(self, api_client, db):
         response = api_client.get('/api/v1/projects/')
@@ -115,7 +117,9 @@ class TestProjectCollaboration:
             f'/api/v1/projects/{project.id}/add_collaborator/',
             {'user_id': user2.id},
         )
-        assert response.status_code in [200, 201]
+        assert response.status_code == status.HTTP_200_OK
+        project.refresh_from_db()
+        assert project.collaborators.filter(pk=user2.pk).exists()
 
     def test_my_projects(self, auth_client, project):
         response = auth_client.get('/api/v1/projects/my_projects/')

@@ -27,9 +27,18 @@ function ProjectWhiteboard({ id }: { id: number }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
+  const [readOnly, setReadOnly] = useState(false);
+  const [readOnlyReason, setReadOnlyReason] = useState('');
+  const [traceId, setTraceId] = useState('');
   useEffect(() => {
     projectsAPI.get(id).then(project => {
-      const saved = Array.isArray(project.design_data.whiteboard_elements) ? project.design_data.whiteboard_elements as WhiteboardElement[] : [];
+      if (project.design_compat?.editable === false) {
+        setReadOnly(true);
+        setReadOnlyReason(project.design_compat.message || 'This document uses an unsupported schema version.');
+        setTraceId(project.design_compat.trace_id || '');
+        return;
+      }
+      const saved = Array.isArray(project.design_data?.whiteboard_elements) ? project.design_data.whiteboard_elements as WhiteboardElement[] : [];
       setInitial(saved); setPaths(saved);
     }).catch(() => setError('Unable to load this project. Choose it again to retry.'));
   }, [id]);
@@ -37,10 +46,16 @@ function ProjectWhiteboard({ id }: { id: number }) {
     setSaving(true); setError(''); setNotice('');
     try {
       const current = await projectsAPI.get(id);
-      await projectsAPI.update(id, { design_data: { ...current.design_data, whiteboard_elements: paths } });
+      if (current.design_compat?.editable === false) {
+        setReadOnly(true);
+        setReadOnlyReason(current.design_compat.message || 'This document uses an unsupported schema version.');
+        setTraceId(current.design_compat.trace_id || '');
+        return;
+      }
+      await projectsAPI.update(id, { design_data: { ...(current.design_data || {}), whiteboard_elements: paths } });
       setNotice('Whiteboard saved.');
     } catch { setError('Unable to save whiteboard. Please retry.'); }
     finally { setSaving(false); }
   };
-  return <section className="space-y-4">{error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}<Button disabled={saving || initial === null} onClick={() => void save()}>{saving ? 'Saving…' : 'Save whiteboard'}</Button>{initial === null ? <p>Loading your board…</p> : <div className="h-[75vh] overflow-hidden rounded-xl border"><WhiteboardCanvas initialElements={initial} onElementsChange={setPaths} onShare={() => { void navigator.clipboard.writeText(`${window.location.origin}/whiteboard?project=${id}`).then(() => setNotice('Board link copied. Recipients need access to this project.')).catch(() => setError('Unable to copy the link. Please check clipboard permissions.')); }} /></div>}</section>;
+  return <section className="space-y-4">{error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}{readOnly ? <div role="alert" className="rounded border border-destructive p-4">{readOnlyReason}{traceId && <p className="mt-2 text-xs">Trace ID: {traceId}</p>}</div> : <><Button disabled={saving || initial === null} onClick={() => void save()}>{saving ? 'Saving…' : 'Save whiteboard'}</Button>{initial === null ? <p>Loading your board…</p> : <div className="h-[75vh] overflow-hidden rounded-xl border"><WhiteboardCanvas initialElements={initial} onElementsChange={setPaths} onShare={() => { void navigator.clipboard.writeText(`${window.location.origin}/whiteboard?project=${id}`).then(() => setNotice('Board link copied. Recipients need access to this project.')).catch(() => setError('Unable to copy the link. Please check clipboard permissions.')); }} /></div>}</>}</section>;
 }

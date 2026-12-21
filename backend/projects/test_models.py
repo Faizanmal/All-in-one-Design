@@ -92,7 +92,7 @@ class TestDesignComponent:
                 component_type='shape',
                 z_index=i,
             )
-        assert project.designcomponent_set.count() == 5
+        assert project.components.count() == 5
 
 
 @pytest.mark.unit
@@ -119,7 +119,7 @@ class TestProjectVersion:
                 design_data={'v': i + 1},
                 created_by=user,
             )
-        assert project.projectversion_set.count() == 3
+        assert project.versions.count() == 3
 
 
 @pytest.mark.unit

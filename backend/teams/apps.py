@@ -6,4 +6,4 @@ class TeamsConfig(AppConfig):
     name = 'teams'
     
     def ready(self):
-        pass
+        from . import signals  # noqa: F401

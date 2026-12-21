@@ -1,12 +1,14 @@
 """
 Search and filtering service for projects and designs
 """
+from django.db import connection
 from django.db.models import Q
 from django.contrib.postgres.search import (
     SearchVector, SearchQuery, SearchRank,
     TrigramSimilarity
 )
 from projects.models import Project, DesignComponent
+from .object_access import filter_visible_projects
 
 
 class SearchService:
@@ -26,17 +28,7 @@ class SearchService:
             QuerySet of matching projects
         """
         # Base queryset
-        queryset = Project.objects.all()
-        
-        # User permission filtering
-        if user and user.is_authenticated:
-            queryset = queryset.filter(
-                Q(user=user) | 
-                Q(is_public=True) |
-                Q(collaborators=user)
-            ).distinct()
-        else:
-            queryset = queryset.filter(is_public=True)
+        queryset = filter_visible_projects(Project.objects.all(), user)
         
         # Apply filters
         if filters:
@@ -54,18 +46,25 @@ class SearchService:
         
         # Full-text search if query provided
         if query:
-            # Create search vector for multiple fields
-            search_vector = (
-                SearchVector('name', weight='A') +
-                SearchVector('description', weight='B') +
-                SearchVector('ai_prompt', weight='C')
-            )
-            search_query = SearchQuery(query)
-            
-            queryset = queryset.annotate(
-                search=search_vector,
-                rank=SearchRank(search_vector, search_query)
-            ).filter(search=search_query).order_by('-rank')
+            if connection.vendor == 'postgresql':
+                search_vector = (
+                    SearchVector('name', weight='A') +
+                    SearchVector('description', weight='B') +
+                    SearchVector('ai_prompt', weight='C')
+                )
+                search_query = SearchQuery(query)
+                queryset = queryset.annotate(
+                    search=search_vector,
+                    rank=SearchRank(search_vector, search_query)
+                ).filter(search=search_query).order_by('-rank')
+            else:
+                # SQLite is the supported local/test database; retain useful
+                # case-insensitive search without emitting PostgreSQL `@@` SQL.
+                queryset = queryset.filter(
+                    Q(name__icontains=query)
+                    | Q(description__icontains=query)
+                    | Q(ai_prompt__icontains=query)
+                ).order_by('-updated_at')
         else:
             queryset = queryset.order_by('-updated_at')
         
@@ -85,25 +84,17 @@ class SearchService:
             List of project name suggestions
         """
         # Base queryset
-        queryset = Project.objects.all()
-        
-        # User permission filtering
-        if user and user.is_authenticated:
-            queryset = queryset.filter(
-                Q(user=user) | 
-                Q(is_public=True) |
-                Q(collaborators=user)
-            ).distinct()
-        else:
-            queryset = queryset.filter(is_public=True)
+        queryset = filter_visible_projects(Project.objects.all(), user)
         
         if not query:
             return queryset.order_by('-updated_at')[:limit]
         
-        # Use trigram similarity for fuzzy matching
-        queryset = queryset.annotate(
-            similarity=TrigramSimilarity('name', query)
-        ).filter(similarity__gt=0.1).order_by('-similarity')
+        if connection.vendor == 'postgresql':
+            queryset = queryset.annotate(
+                similarity=TrigramSimilarity('name', query)
+            ).filter(similarity__gt=0.1).order_by('-similarity')
+        else:
+            queryset = queryset.filter(name__icontains=query).order_by('-updated_at')
         
         return queryset[:limit]
     
@@ -119,17 +110,7 @@ class SearchService:
         Returns:
             Filtered QuerySet
         """
-        queryset = Project.objects.all()
-        
-        # User permission filtering
-        if user and user.is_authenticated:
-            queryset = queryset.filter(
-                Q(user=user) | 
-                Q(is_public=True) |
-                Q(collaborators=user)
-            ).distinct()
-        else:
-            queryset = queryset.filter(is_public=True)
+        queryset = filter_visible_projects(Project.objects.all(), user)
         
         if not filters:
             return queryset.order_by('-updated_at')

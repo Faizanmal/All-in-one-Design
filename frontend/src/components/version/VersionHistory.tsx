@@ -57,7 +57,10 @@ interface VersionsResponse {
   // Add other fields if needed
 }
 
-export function VersionHistory({ projectId }: VersionHistoryProps) {
+export function VersionHistory({ projectId, onRestored, beforeRestore }: VersionHistoryProps & {
+  onRestored?: () => Promise<void> | void;
+  beforeRestore?: () => Promise<void> | void;
+}) {
   const [selectedBranch, setSelectedBranch] = useState<string>('main');
   const [compareFrom, setCompareFrom] = useState<number | null>(null);
   const [compareTo, setCompareTo] = useState<number | null>(null);
@@ -66,12 +69,15 @@ export function VersionHistory({ projectId }: VersionHistoryProps) {
   const [snapshotLabel, setSnapshotLabel] = useState('');
   const [changeSummary, setChangeSummary] = useState('');
   const [newBranchName, setNewBranchName] = useState('');
+  const [branchFromVersion, setBranchFromVersion] = useState('');
+  const [operationMessage, setOperationMessage] = useState('');
+  const [operationError, setOperationError] = useState('');
 
-  const { data: versionsData, isLoading } = useProjectVersions(projectId, { 
+  const { data: versionsData, isLoading, isError: versionsFailed, refetch: retryVersions } = useProjectVersions(projectId, {
     branch: selectedBranch,
     limit: 50 
-  }) as { data: VersionsResponse | undefined; isLoading: boolean };
-  const { data: branches } = useProjectBranches(projectId);
+  }) as { data: VersionsResponse | undefined; isLoading: boolean; isError: boolean; refetch: () => unknown };
+  const { data: branches, isError: branchesFailed, refetch: retryBranches } = useProjectBranches(projectId);
   const createSnapshot = useCreateSnapshot();
   const restoreVersion = useRestoreVersion();
   const versionDiff = useVersionDiff();
@@ -80,45 +86,64 @@ export function VersionHistory({ projectId }: VersionHistoryProps) {
   const versions: ProjectSnapshot[] = versionsData?.versions || [];
 
   const handleSaveSnapshot = async () => {
-    await createSnapshot.mutateAsync({
-      projectId,
-      label: snapshotLabel,
-      changeSummary,
-      branchName: selectedBranch,
-    });
-    setShowSaveDialog(false);
-    setSnapshotLabel('');
-    setChangeSummary('');
+    setOperationError('');
+    setOperationMessage('');
+    try {
+      await createSnapshot.mutateAsync({
+        projectId,
+        label: snapshotLabel,
+        changeSummary,
+        branchName: selectedBranch,
+      });
+      setShowSaveDialog(false);
+      setSnapshotLabel('');
+      setChangeSummary('');
+      setOperationMessage('Version saved.');
+    } catch (error) {
+      setOperationError(error instanceof Error ? error.message : 'Could not save this version. Retry.');
+    }
   };
 
   const handleRestore = async (versionNumber: number) => {
-    if (confirm(`Restore to version ${versionNumber}? A backup will be created.`)) {
+    if (!window.confirm(`Restore to version ${versionNumber}? Your current version will remain available for redo.`)) return;
+    setOperationError('');
+    setOperationMessage('');
+    try {
+      await beforeRestore?.();
       await restoreVersion.mutateAsync({
         projectId,
         versionNumber,
         createBackup: true,
       });
+      await onRestored?.();
+      setOperationMessage(`Restored version ${versionNumber}. The previous design is saved in history.`);
+    } catch (error) {
+      setOperationError(error instanceof Error ? error.message : 'Restore failed. Your current design was preserved. Retry.');
     }
   };
 
   const handleCompare = async () => {
     if (compareFrom && compareTo) {
-      await versionDiff.mutateAsync({
-        projectId,
-        fromVersion: compareFrom,
-        toVersion: compareTo,
-      });
+      setOperationError('');
+      try {
+        await versionDiff.mutateAsync({ projectId, fromVersion: compareFrom, toVersion: compareTo });
+      } catch (error) {
+        setOperationError(error instanceof Error ? error.message : 'Could not compare versions. Retry.');
+      }
     }
   };
 
   const handleCreateBranch = async () => {
-    await createBranch.mutateAsync({
-      projectId,
-      branchName: newBranchName,
-    });
-    setShowBranchDialog(false);
-    setNewBranchName('');
-    setSelectedBranch(newBranchName);
+    setOperationError('');
+    try {
+      await createBranch.mutateAsync({ projectId, branchName: newBranchName.trim(), fromVersion: branchFromVersion ? Number(branchFromVersion) : undefined });
+      setShowBranchDialog(false);
+      setNewBranchName('');
+      setSelectedBranch(newBranchName.trim());
+      setOperationMessage(`Branch ${newBranchName.trim()} created from ${branchFromVersion ? `version ${branchFromVersion}` : 'the latest saved version'}. The main design was not changed.`);
+    } catch (error) {
+      setOperationError(error instanceof Error ? error.message : 'Could not create branch. Check the name and retry.');
+    }
   };
 
   const getChangeTypeBadge = (type: string) => {
@@ -135,7 +160,8 @@ export function VersionHistory({ projectId }: VersionHistoryProps) {
 
   if (isLoading) {
     return (
-      <div className="animate-pulse space-y-4">
+      <div role="status" aria-live="polite" className="animate-pulse space-y-4">
+        <span className="sr-only">Loading version history</span>
         <div className="h-10 bg-gray-200 rounded w-1/3"></div>
         <div className="h-64 bg-gray-200 rounded"></div>
       </div>
@@ -144,6 +170,16 @@ export function VersionHistory({ projectId }: VersionHistoryProps) {
 
   return (
     <div className="space-y-4">
+      {(versionsFailed || branchesFailed) && (
+        <div role="alert" className="rounded-md border border-destructive p-3 text-sm">
+          Could not load all version history. Your design is unchanged.
+          <Button variant="outline" size="sm" className="ml-3" onClick={() => { void retryVersions(); void retryBranches(); }}>
+            Retry loading
+          </Button>
+        </div>
+      )}
+      {operationError && <div role="alert" className="rounded-md border border-destructive p-3 text-sm">{operationError}</div>}
+      {operationMessage && <p role="status" aria-live="polite" className="text-sm text-muted-foreground">{operationMessage}</p>}
       {/* Header Actions */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
@@ -178,17 +214,27 @@ export function VersionHistory({ projectId }: VersionHistoryProps) {
               <DialogHeader>
                 <DialogTitle>Create New Branch</DialogTitle>
                 <DialogDescription>
-                  Create a new branch from the current version.
+                  Start an independent branch from a saved editable revision. The main design remains unchanged.
                 </DialogDescription>
               </DialogHeader>
               <Input
                 placeholder="Branch name"
+                aria-label="New branch name"
                 value={newBranchName}
                 onChange={(e) => setNewBranchName(e.target.value)}
               />
+              <label className="grid gap-2 text-sm">
+                Start from version
+                <Select value={branchFromVersion} onValueChange={setBranchFromVersion}>
+                  <SelectTrigger aria-label="Branch starting version"><SelectValue placeholder="Latest saved version" /></SelectTrigger>
+                  <SelectContent>
+                    {versions.map((version) => <SelectItem key={version.version_number} value={String(version.version_number)}>v{version.version_number}{version.version_label ? ` · ${version.version_label}` : ''}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </label>
               <DialogFooter>
-                <Button onClick={handleCreateBranch} disabled={!newBranchName}>
-                  Create Branch
+                <Button onClick={handleCreateBranch} disabled={!newBranchName.trim() || createBranch.isPending || versions.length === 0}>
+                  {createBranch.isPending ? 'Creating…' : 'Create Branch'}
                 </Button>
               </DialogFooter>
             </DialogContent>
@@ -212,11 +258,13 @@ export function VersionHistory({ projectId }: VersionHistoryProps) {
               <div className="space-y-4">
                 <Input
                   placeholder="Version label (optional)"
+                  aria-label="Version label (optional)"
                   value={snapshotLabel}
                   onChange={(e) => setSnapshotLabel(e.target.value)}
                 />
                 <Textarea
                   placeholder="What changed? (optional)"
+                  aria-label="Change summary (optional)"
                   value={changeSummary}
                   onChange={(e) => setChangeSummary(e.target.value)}
                   rows={3}
@@ -247,6 +295,7 @@ export function VersionHistory({ projectId }: VersionHistoryProps) {
               onValueChange={(v) => setCompareFrom(parseInt(v))}
             >
               <SelectTrigger className="w-32">
+                <span className="sr-only">Compare from version</span>
                 <SelectValue placeholder="From v..." />
               </SelectTrigger>
               <SelectContent>
@@ -263,6 +312,7 @@ export function VersionHistory({ projectId }: VersionHistoryProps) {
               onValueChange={(v) => setCompareTo(parseInt(v))}
             >
               <SelectTrigger className="w-32">
+                <span className="sr-only">Compare to version</span>
                 <SelectValue placeholder="To v..." />
               </SelectTrigger>
               <SelectContent>

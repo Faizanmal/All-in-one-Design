@@ -113,13 +113,18 @@ fi
 
 info "Waiting for backend health..."
 for i in $(seq 1 30); do
-  if "${COMPOSE[@]}" exec -T backend curl -fsS http://localhost:8000/health/ >/dev/null 2>&1; then
-    info "Backend healthy"
+  if "${COMPOSE[@]}" exec -T backend curl -fsS http://localhost:8000/health/ready/ >/dev/null 2>&1; then
+    info "Backend readiness checks passed"
     break
   fi
   sleep 3
-  [[ "$i" -eq 30 ]] && die "Backend health check timed out. See: docker compose logs backend"
+  [[ "$i" -eq 30 ]] && die "Backend readiness check timed out. See: docker compose logs backend"
 done
+
+if ! "${COMPOSE[@]}" exec -T celery celery -A backend inspect ping --timeout=5 >/dev/null 2>&1; then
+  die "Celery worker did not respond to ping. See: docker compose logs celery"
+fi
+info "Celery worker responsive"
 
 info "API is up: https://${DOMAIN}/api/"
 info "Health: https://${DOMAIN}/health/"

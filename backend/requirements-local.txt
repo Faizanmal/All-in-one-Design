@@ -1,0 +1,61 @@
+# Local host install without Google AI / Firebase / Elasticsearch packages
+# that frequently stall pip's dependency resolver on Windows + Python 3.13.
+# Docker images still install the full requirements.txt.
+#
+#   cd backend
+#   python -m venv .venv
+#   .venv\Scripts\activate          # Windows
+#   # source .venv/bin/activate     # macOS/Linux
+#   pip install -r requirements-local.txt
+
+Django>=5.2.10,<7
+djangorestframework>=3.16.1
+django-cors-headers>=4.9.0
+psycopg2-binary>=2.9.11
+django-filter>=25.2
+python-dotenv>=1.2.1
+openai>=2.16.0
+groq>=1.0.0
+anthropic>=0.40.0
+Pillow>=12.1.0
+reportlab>=4.4.9
+boto3>=1.42.37
+djangorestframework-simplejwt>=5.5.1
+django-ratelimit>=4.1.0
+argon2-cffi>=25.1.0
+pyotp>=2.9.0
+google-auth>=2.48.0
+google-auth-oauthlib>=1.2.4
+google-auth-httplib2>=0.3.0
+PyGithub>=2.8.1
+python-jose>=3.5.0
+django-csp>=4.0
+bleach>=6.3.0
+validators>=0.35.0
+redis>=7.1.0
+django-redis>=6.0.0
+celery>=5.6.2
+django-celery-beat>=2.8.1
+django-celery-results>=2.6.0
+whitenoise>=6.8.0
+drf-spectacular>=0.29.0
+drf-nested-routers>=0.95.0
+drf-standardized-errors>=0.16.0
+python-json-logger>=4.0.0
+django-debug-toolbar>=6.2.0
+sentry-sdk>=2.51.0
+pytest>=8.0.0
+pytest-django>=4.11.1
+pytest-cov>=7.0.0
+factory-boy>=3.3.3
+stripe>=14.3.0
+channels>=4.3.2
+channels-redis>=4.3.0
+daphne>=4.2.1
+django-anymail>=13.0
+pytz>=2025.2
+psutil>=7.2.2
+
+# Omitted (optional; install separately or use Docker):
+# google-cloud-aiplatform, google-generativeai, firebase-admin,
+# django-elasticsearch-dsl

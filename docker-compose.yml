@@ -127,6 +127,8 @@ services:
     environment:
       <<: *backend-env
       SKIP_BOOTSTRAP: "true"
+    volumes:
+      - backend_media:/app/media
     depends_on:
       backend:
         condition: service_healthy

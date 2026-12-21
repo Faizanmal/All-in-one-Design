@@ -240,7 +240,7 @@ export function useProjectVersions(projectId: string, options?: { branch?: strin
       const params = new URLSearchParams();
       if (options?.branch) params.set('branch', options.branch);
       if (options?.limit) params.set('limit', String(options.limit));
-      return apiRequest(`/v1/projects/${projectId}/versions/?${params}`);
+      return apiRequest(`/v1/projects/${projectId}/snapshots/?${params}`);
     },
     enabled: !!projectId,
   });
@@ -249,7 +249,7 @@ export function useProjectVersions(projectId: string, options?: { branch?: strin
 export function useProjectVersion(projectId: string, versionNumber: number) {
   return useQuery<ProjectSnapshot>({
     queryKey: ['project', projectId, 'versions', versionNumber],
-    queryFn: () => apiRequest(`/v1/projects/${projectId}/versions/${versionNumber}/`),
+    queryFn: () => apiRequest(`/v1/projects/${projectId}/snapshots/${versionNumber}/`),
     enabled: !!projectId && !!versionNumber,
   });
 }
@@ -264,7 +264,7 @@ export function useCreateSnapshot() {
       changeSummary?: string;
       branchName?: string;
     }) =>
-      apiRequest(`/v1/projects/${projectId}/versions/`, {
+      apiRequest(`/v1/projects/${projectId}/snapshots/`, {
         method: 'POST',
         body: JSON.stringify({
           label,
@@ -274,6 +274,7 @@ export function useCreateSnapshot() {
       }),
     onSuccess: (_, variables) => {
       queryClient.invalidateQueries({ queryKey: ['project', variables.projectId, 'versions'] });
+      queryClient.invalidateQueries({ queryKey: ['project', variables.projectId, 'branches'] });
     },
   });
 }
@@ -287,7 +288,7 @@ export function useRestoreVersion() {
       versionNumber: number;
       createBackup?: boolean;
     }) =>
-      apiRequest(`/v1/projects/${projectId}/versions/${versionNumber}/restore/`, {
+      apiRequest(`/v1/projects/${projectId}/snapshots/${versionNumber}/restore/`, {
         method: 'POST',
         body: JSON.stringify({ create_backup: createBackup }),
       }),
@@ -306,7 +307,7 @@ export function useCreateBranch() {
       branchName: string;
       fromVersion?: number;
     }) =>
-      apiRequest(`/v1/projects/${projectId}/versions/branch/`, {
+      apiRequest(`/v1/projects/${projectId}/snapshots/branch/`, {
         method: 'POST',
         body: JSON.stringify({
           branch_name: branchName,
@@ -322,7 +323,7 @@ export function useCreateBranch() {
 export function useVersionDiff() {
   return useMutation<VersionDiff, Error, { projectId: string; fromVersion: number; toVersion: number }>({
     mutationFn: ({ projectId, fromVersion, toVersion }) =>
-      apiRequest(`/v1/projects/${projectId}/versions/diff/`, {
+      apiRequest(`/v1/projects/${projectId}/snapshots/diff/`, {
         method: 'POST',
         body: JSON.stringify({
           from_version: fromVersion,
@@ -335,7 +336,7 @@ export function useVersionDiff() {
 export function useProjectBranches(projectId: string) {
   return useQuery<Branch[]>({
     queryKey: ['project', projectId, 'branches'],
-    queryFn: () => apiRequest(`/v1/projects/${projectId}/versions/branches/`),
+    queryFn: () => apiRequest(`/v1/projects/${projectId}/snapshots/branches/`),
     enabled: !!projectId,
   });
 }

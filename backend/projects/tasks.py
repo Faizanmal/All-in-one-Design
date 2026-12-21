@@ -2,17 +2,49 @@
 Celery tasks for background export processing
 """
 from celery import shared_task
+from django.db import transaction
 from django.utils import timezone
 from django.core.files.base import ContentFile
 from .models import ExportJob, Project
 from .export_service import ExportService
 from notifications.signals import create_notification
 import logging
+import uuid
+import zipfile
 
 logger = logging.getLogger(__name__)
 
 
-@shared_task(bind=True, max_retries=3)
+def _batch_export_artifact_name(export_job):
+    """Return a stable storage key so worker redelivery can adopt an orphaned ZIP."""
+    created = export_job.created_at or timezone.now()
+    return f"exports/{created:%Y/%m/%d}/batch_export_{export_job.pk}.zip"
+
+
+def _is_valid_zip(storage, name):
+    try:
+        with storage.open(name, 'rb') as artifact:
+            with zipfile.ZipFile(artifact) as archive:
+                return archive.testzip() is None
+    except (OSError, zipfile.BadZipFile, KeyError):
+        return False
+
+
+def _notify_export_ready(user, job_id, count, file_size, format):
+    try:
+        create_notification(
+            user=user,
+            notification_type='export_ready',
+            title='Export Complete',
+            message=f'Your batch export of {count} projects is ready to download.',
+            metadata={'export_job_id': job_id, 'file_size': file_size, 'format': format},
+        )
+    except Exception:
+        # Notification delivery must not make a completed export run again.
+        logger.exception('Export notification failed job=%s', job_id)
+
+
+@shared_task(bind=True, max_retries=3, acks_late=True, reject_on_worker_lost=True)
 def process_batch_export(self, export_job_id):
     """
     Process batch export job in background
@@ -20,76 +52,133 @@ def process_batch_export(self, export_job_id):
     Args:
         export_job_id: ExportJob ID
     """
+    trace_id = str(uuid.uuid4())
     try:
-        export_job = ExportJob.objects.get(id=export_job_id)
-        export_job.status = 'processing'
-        export_job.started_at = timezone.now()
-        export_job.save()
-        
-        # Get projects to export
-        projects = list(export_job.projects.all())
-        export_job.total_projects = len(projects)
-        export_job.save()
-        
-        # Get format
-        format = export_job.format
-        
-        try:
-            # Export batch
-            zip_bytes = ExportService.export_batch(projects, format)
-            
-            # Save file
-            filename = f"batch_export_{export_job.id}_{timezone.now().strftime('%Y%m%d_%H%M%S')}.zip"
-            export_job.output_file.save(filename, ContentFile(zip_bytes))
+        with transaction.atomic():
+            # Holding the row lock through rendering serializes duplicate deliveries
+            # on the production database. A killed worker rolls back the status update.
+            export_job = ExportJob.objects.select_for_update().select_related('user').get(id=export_job_id)
+            storage = export_job.output_file.storage
+            if export_job.status == 'completed' and export_job.output_file:
+                if storage.exists(export_job.output_file.name):
+                    return {'success': True, 'idempotent_replay': True, 'file_size': export_job.file_size}
+                export_job.output_file.name = ''
+                export_job.file_size = 0
+
+            from .object_access import can as project_can
+            projects = list(export_job.projects.all())
+            if not projects or any(not project_can(export_job.user, project, 'export') for project in projects):
+                export_job.status = 'failed'
+                export_job.error_message = 'This export is no longer available. Check workspace access or contact support.'
+                export_job.error_details = {
+                    'code': 'workspace_access_revoked' if projects else 'empty_export',
+                    'trace_id': trace_id,
+                    'retryable': False,
+                }
+                export_job.completed_at = timezone.now()
+                export_job.save(update_fields=['status', 'error_message', 'error_details', 'completed_at'])
+                logger.warning('Export job denied or empty job=%s trace_id=%s', export_job_id, trace_id)
+                return {'success': False, 'code': export_job.error_details['code'], 'trace_id': trace_id}
+
+            artifact_name = _batch_export_artifact_name(export_job)
+            # A worker can die after durable storage write but before DB commit.
+            # Adopt a valid deterministic artifact rather than rendering/writing again.
+            if storage.exists(artifact_name) and _is_valid_zip(storage, artifact_name):
+                export_job.output_file.name = artifact_name
+                export_job.file_size = storage.size(artifact_name)
+                export_job.total_projects = len(projects)
+                export_job.completed_projects = len(projects)
+                export_job.status = 'completed'
+                export_job.completed_at = timezone.now()
+                export_job.error_message = ''
+                export_job.error_details = {}
+                export_job.save()
+                transaction.on_commit(lambda: _notify_export_ready(
+                    export_job.user, export_job.pk, len(projects), export_job.file_size, export_job.format,
+                ))
+                return {'success': True, 'recovered_artifact': True, 'file_size': export_job.file_size}
+            if storage.exists(artifact_name):
+                storage.delete(artifact_name)
+
+            export_job.status = 'processing'
+            export_job.started_at = export_job.started_at or timezone.now()
+            export_job.total_projects = len(projects)
+            export_job.error_message = ''
+            export_job.error_details = {}
+            export_job.save(update_fields=['status', 'started_at', 'total_projects', 'error_message', 'error_details', 'output_file', 'file_size'])
+
+            zip_bytes = ExportService.export_batch(projects, export_job.format)
+            if not zip_bytes:
+                raise ValueError('Export renderer produced an empty artifact.')
+            saved_name = storage.save(artifact_name, ContentFile(zip_bytes))
+            export_job.output_file.name = saved_name
             export_job.file_size = len(zip_bytes)
             export_job.completed_projects = len(projects)
+            export_job.failed_projects = 0
             export_job.status = 'completed'
             export_job.completed_at = timezone.now()
+            export_job.error_message = ''
+            export_job.error_details = {}
             export_job.save()
-            
-            # Send notification
-            create_notification(
-                user=export_job.user,
-                notification_type='export_ready',
-                title='Export Complete',
-                message=f'Your batch export of {len(projects)} projects is ready to download.',
-                metadata={
-                    'export_job_id': export_job.id,
-                    'file_size': export_job.file_size,
-                    'format': format
-                }
-            )
-            
-            logger.info(f"Export job {export_job_id} completed successfully")
-            
-        except Exception as e:
-            export_job.status = 'failed'
-            export_job.error_message = str(e)
-            export_job.completed_at = timezone.now()
-            export_job.save()
-            
-            # Send error notification
-            create_notification(
-                user=export_job.user,
-                notification_type='error',
-                title='Export Failed',
-                message=f'Export job failed: {str(e)}',
-                metadata={'export_job_id': export_job.id}
-            )
-            
-            logger.error(f"Export job {export_job_id} failed: {str(e)}")
-            raise
-            
+            transaction.on_commit(lambda: _notify_export_ready(
+                export_job.user, export_job.pk, len(projects), export_job.file_size, export_job.format,
+            ))
+            logger.info('Export job completed job=%s trace_id=%s', export_job_id, trace_id)
+            return {'success': True, 'file_size': export_job.file_size}
     except ExportJob.DoesNotExist:
-        logger.error(f"Export job {export_job_id} not found")
+        logger.error('Export job not found job=%s trace_id=%s', export_job_id, trace_id)
         raise
-    except Exception as e:
-        logger.error(f"Error processing export job {export_job_id}: {str(e)}")
-        self.retry(countdown=60, exc=e)
+    except Exception as exc:
+        exhausted = self.request.retries >= self.max_retries
+        safe_message = (
+            'Export failed after automatic retries. Retry the job or contact support with its trace ID.'
+            if exhausted else 'Export is retrying after a temporary processing error.'
+        )
+        try:
+            with transaction.atomic():
+                failed_job = ExportJob.objects.select_for_update().get(pk=export_job_id)
+                if failed_job.status != 'completed':
+                    failed_job.status = 'failed' if exhausted else 'pending'
+                    failed_job.error_message = safe_message
+                    failed_job.error_details = {
+                        'code': 'export_failed',
+                        'trace_id': failed_job.error_details.get('trace_id', trace_id),
+                        'retryable': not exhausted,
+                        'attempt': self.request.retries + 1,
+                    }
+                    if exhausted:
+                        failed_job.completed_at = timezone.now()
+                    failed_job.save(update_fields=['status', 'error_message', 'error_details', 'completed_at'])
+        except ExportJob.DoesNotExist:
+            logger.exception('Export failure could not be recorded job=%s trace_id=%s', export_job_id, trace_id)
+        logger.exception('Export processing failed job=%s trace_id=%s retry=%s', export_job_id, trace_id, not exhausted)
+        if exhausted:
+            raise
+        raise self.retry(countdown=60, exc=exc)
+
+
+def enqueue_batch_export(export_job_id):
+    """Queue an already-committed export; make broker failures visible and retryable."""
+    try:
+        return process_batch_export.delay(export_job_id)
+    except Exception:
+        trace_id = str(uuid.uuid4())
+        ExportJob.objects.filter(pk=export_job_id, status='pending').update(
+            status='failed',
+            error_message='The export could not be queued. Retry the job or contact support with its trace ID.',
+            error_details={
+                'code': 'export_queue_unavailable',
+                'trace_id': trace_id,
+                'retryable': True,
+            },
+            completed_at=timezone.now(),
+        )
+        logger.exception('Export enqueue failed job=%s trace_id=%s', export_job_id, trace_id)
+        return None
 
 
 @shared_task
-def process_single_export(project_id, format, template_id=None):
+def process_single_export(project_id, format, template_id=None, requester_id=None):
     """
     Export a single project
     
@@ -100,11 +189,21 @@ def process_single_export(project_id, format, template_id=None):
     """
     try:
         project = Project.objects.get(id=project_id)
+        from .object_access import can as project_can
+        if requester_id is None:
+            if project.workspace_id:
+                return {'success': False, 'code': 'requester_required'}
+            requester = project.user
+        else:
+            from django.contrib.auth import get_user_model
+            requester = get_user_model().objects.filter(pk=requester_id, is_active=True).first()
+        if requester is None or not project_can(requester, project, 'export'):
+            return {'success': False, 'code': 'workspace_access_revoked'}
         design_data = project.design_data
         
         if template_id:
             from .models import ExportTemplate
-            template = ExportTemplate.objects.get(id=template_id)
+            template = ExportTemplate.objects.get(id=template_id, user=requester)
             template_data = {
                 'format': template.format,
                 'quality': template.quality,
@@ -150,7 +249,7 @@ def process_single_export(project_id, format, template_id=None):
         
         # Send notification
         create_notification(
-            user=project.user,
+            user=requester,
             notification_type='export_ready',
             title='Export Complete',
             message=f'Your export of "{project.name}" is ready.',

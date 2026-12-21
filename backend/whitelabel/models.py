@@ -2,6 +2,9 @@ from django.db import models
 from django.conf import settings
 import uuid
 import secrets
+from datetime import timedelta
+from django.core.exceptions import ValidationError
+from django.utils import timezone
 
 
 class Agency(models.Model):
@@ -155,6 +158,8 @@ class ClientPortal(models.Model):
     def save(self, *args, **kwargs):
         if not self.access_token:
             self.access_token = secrets.token_urlsafe(32)
+            if not self.token_expires:
+                self.token_expires = timezone.now() + timedelta(days=7)
         super().save(*args, **kwargs)
 
 
@@ -190,6 +195,39 @@ class ClientFeedback(models.Model):
     
     def __str__(self):
         return f"{self.feedback_type} from {self.client.name}"
+
+
+class ClientApproval(models.Model):
+    """Append-only client decision bound to an immutable project snapshot."""
+    DECISIONS = [('approved', 'Approved'), ('changes_requested', 'Changes requested')]
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    client = models.ForeignKey(Client, on_delete=models.CASCADE, related_name='approvals')
+    project = models.ForeignKey('projects.Project', on_delete=models.CASCADE, related_name='client_approvals')
+    snapshot = models.ForeignKey(
+        'projects.ProjectSnapshot', null=True, blank=True,
+        on_delete=models.SET_NULL, related_name='client_approvals',
+    )
+    revision_number = models.PositiveIntegerField()
+    revision_hash = models.CharField(max_length=64)
+    decision = models.CharField(max_length=24, choices=DECISIONS)
+    message = models.TextField(blank=True, max_length=5000)
+    reviewer_name = models.CharField(max_length=255)
+    reviewer_email = models.EmailField()
+    trace_id = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        indexes = [models.Index(fields=['client', 'project', '-created_at'])]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError('Client approval records are immutable.')
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError('Client approval records are immutable.')
 
 
 class APIKey(models.Model):

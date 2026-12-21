@@ -74,6 +74,18 @@ class CanvasEdit(models.Model):
         return f"{self.edit_type} by {self.user.username}"
 
 
+class CollaborationChatMessage(models.Model):
+    """Persisted chat messages for collaboration rooms."""
+    project_id = models.IntegerField(db_index=True)
+    user = models.ForeignKey(User, on_delete=models.CASCADE)
+    message = models.TextField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at']
+        indexes = [models.Index(fields=['project_id', 'created_at'])]
+
+
 class Comment(models.Model):
     """Comments and feedback on designs"""
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name='comments')

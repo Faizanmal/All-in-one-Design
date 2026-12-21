@@ -24,7 +24,7 @@ export function GeneralAnalyticsDashboard() {
     <Card>
       <CardHeader><CardTitle>Recent activity</CardTitle><CardDescription>Your events from the last 24 hours</CardDescription></CardHeader>
       <CardContent>
-        {recentActivities.length === 0 ? <p className="text-muted-foreground">No recent activity.</p> : (
+        {recentActivities.length === 0 ? <p className="text-muted-foreground">{stats.privacy.product_analytics_opt_out ? 'Recent activity is unavailable because optional product analytics is off.' : 'No recent activity.'}</p> : (
           <ol className="space-y-4">{recentActivities.map(event => (
             <li key={event.id} className="border-b pb-3 last:border-0">
               <p className="font-medium capitalize">{event.activity_type.replace(/_/g, ' ')}</p>
@@ -40,6 +40,7 @@ export function GeneralAnalyticsDashboard() {
   return (
     <div className="space-y-6">
       <div className="flex justify-between items-center gap-4"><p className="text-sm text-muted-foreground">Live account data · Usage totals cover the last 30 days</p><Button variant="outline" onClick={() => void refreshStats()}>Refresh</Button></div>
+      {stats.privacy.product_analytics_opt_out && <p role="status" className="rounded-md border p-3 text-sm">Optional product analytics is off. Activity history and daily event summaries are cleared; project, storage and AI usage totals needed for your account and billing remain.</p>}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {[
           { label: 'Total projects', value: stats.projects.total, detail: `${stats.projects.this_week} created this week` },
@@ -52,7 +53,7 @@ export function GeneralAnalyticsDashboard() {
         <TabsList className="grid grid-cols-4 w-full"><TabsTrigger value="overview">Overview</TabsTrigger><TabsTrigger value="ai">AI usage</TabsTrigger><TabsTrigger value="activity">Activity</TabsTrigger><TabsTrigger value="insights">Insights</TabsTrigger></TabsList>
         <TabsContent value="overview" className="space-y-6">
           <Card><CardHeader><CardTitle>Daily usage</CardTitle><CardDescription>Projects created, exports, and AI generations recorded in daily summaries</CardDescription></CardHeader><CardContent>
-            {chart.length === 0 ? <p className="text-muted-foreground">No daily summaries yet. Usage history appears after the daily analytics task runs.</p> : <ResponsiveContainer width="100%" height={300}><AreaChart data={chart}><CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="date" /><YAxis allowDecimals={false} /><Tooltip /><Area type="monotone" dataKey="projects" stroke="#8b5cf6" fill="#8b5cf6" fillOpacity={0.15} /><Area type="monotone" dataKey="aiRequests" stroke="#3b82f6" fill="#3b82f6" fillOpacity={0.15} /><Area type="monotone" dataKey="exports" stroke="#10b981" fill="#10b981" fillOpacity={0.15} /></AreaChart></ResponsiveContainer>}
+            {chart.length === 0 ? <p className="text-muted-foreground">{stats.privacy.product_analytics_opt_out ? 'Daily activity summaries are unavailable because optional product analytics is off.' : 'No daily summaries yet. Usage history appears after the daily analytics task runs.'}</p> : <ResponsiveContainer width="100%" height={300}><AreaChart data={chart}><CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="date" /><YAxis allowDecimals={false} /><Tooltip /><Area type="monotone" dataKey="projects" stroke="#8b5cf6" fill="#8b5cf6" fillOpacity={0.15} /><Area type="monotone" dataKey="aiRequests" stroke="#3b82f6" fill="#3b82f6" fillOpacity={0.15} /><Area type="monotone" dataKey="exports" stroke="#10b981" fill="#10b981" fillOpacity={0.15} /></AreaChart></ResponsiveContainer>}
           </CardContent></Card>
           {activity}
         </TabsContent>

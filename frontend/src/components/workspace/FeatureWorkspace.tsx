@@ -18,6 +18,7 @@ export type WorkspaceConfig = { title: string; description: string; resources: W
 
 const references: Record<string, string> = {
   project: '/v1/projects/my_projects/', team: '/teams/teams/', agency: '/v1/whitelabel/agencies/',
+  visible_projects: '/v1/projects/my_projects/',
   design_system: '/v1/design-systems/systems/', library: '/v1/font-assets/libraries/',
   rule_set: '/v1/qa/rule-sets/', component_set: '/v1/variants/sets/',
   property: '/v1/variants/properties/', variant: '/v1/variants/variants/',
@@ -29,7 +30,7 @@ const references: Record<string, string> = {
   task: '/v1/time-tracking/tasks/', provider: '/v1/advanced-integrations/providers/',
 };
 const hidden = /^(id|user|owner|created_by|updated_by|triggered_by|author|created_at|updated_at)$/;
-const sensitive = /password|secret|access_token|refresh_token|api_key|authorization/i;
+const sensitive = /password|secret|access_token|refresh_token|(?:^|_)token$|portal_url|api_key|authorization/i;
 const jsonField = /(^value$|_value$|config|parameters|properties|elements|_data$|_rules$|metadata|filters|mapping|tags|colors|frame_ids|permission_ids|allowed_domains|allowed_pages|test_categories|bezier|transform|style|^stops$|^schema$|variables|options|^fonts$|pairings|headers|body_params|animations|^events$|overrides|^permissions$|^constraints$|^data$|body_template|font_weights)/;
 function safeReport(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(safeReport);
@@ -48,7 +49,7 @@ export function listData(data: unknown): RecordData[] {
   if (data && typeof data === 'object' && 'results' in data && Array.isArray(data.results)) return data.results;
   throw new Error('The server returned an invalid list.');
 }
-function title(record: RecordData) { return String(record.name ?? record.title ?? record.label ?? record.subject ?? record.description ?? `Record ${record.id ?? ''}`); }
+function title(record: RecordData) { return String(record.name ?? record.title ?? record.label ?? record.subject ?? record.client_name ?? record.description ?? `Record ${record.id ?? ''}`); }
 function message(error: unknown): string {
   const data = (error as { response?: { data?: unknown } })?.response?.data;
   if (data && typeof data === 'object' && 'errors' in data && Array.isArray(data.errors)) return data.errors.map((item: { attr?: string; detail?: string }) => `${item.attr ? `${item.attr.replace(/_/g, ' ')}: ` : ''}${item.detail ?? 'Check the entered value.'}`).join(' ');
@@ -109,6 +110,7 @@ function ResourcePanel({ resource, parentId, onChange }: { resource: WorkspaceRe
   const [editingId, setEditingId] = useState<string | number | null>(null);
   const [lookups, setLookups] = useState<Record<string, RecordData[]>>({});
   const [report, setReport] = useState<unknown>(null);
+  const [clientInvitation, setClientInvitation] = useState<{ url: string; expiresAt?: string } | null>(null);
   const load = useCallback(async (page?: string) => {
     setError(''); setLoading(true);
     try {
@@ -172,12 +174,21 @@ function ResourcePanel({ resource, parentId, onChange }: { resource: WorkspaceRe
   const run = async (action: WorkspaceAction, record?: RecordData) => {
     setBusy(true); setError(''); setNotice(''); setReport(null);
     try {
+      if (action.path.includes('revoke_portal_link') && !window.confirm('Revoke this client review invitation? Anyone using the link will lose access.')) return;
       const url = action.endpoint ?? `${resource.endpoint}${record ? `${record.id}/` : ''}${action.path}`;
       const body = Object.fromEntries(Object.entries(action.body ?? {}).map(([key, value]) => [key, value === ':parent' ? parentId : value === ':id' ? record?.id : value]));
       if (Object.values(action.body ?? {}).includes(':parent') && !parentId) throw new Error('Choose a project before running this action.');
       const response = action.method === 'get' ? await api.get(url) : await api.post(url, body);
       if (typeof response.data?.authorization_url === 'string' && new URL(response.data.authorization_url).protocol === 'https:') { window.location.assign(response.data.authorization_url); return; }
-      setReport(response.data); setNotice(`${action.label} completed.`); await load();
+      if (typeof response.data?.portal_url === 'string' && response.data.portal_url.startsWith('/client-portal/')) {
+        setClientInvitation({ url: response.data.portal_url, expiresAt: response.data.expires_at });
+        setReport(Object.fromEntries(Object.entries(response.data).filter(([key]) => !sensitive.test(key))));
+      } else if (action.path.includes('revoke_portal_link')) {
+        setClientInvitation(null); setReport(response.data);
+      } else {
+        setReport(response.data);
+      }
+      setNotice(`${action.label} completed.`); await load();
     } catch (failure) { setError(message(failure)); } finally { setBusy(false); }
   };
   return <section className="space-y-4" aria-label={resource.label}>
@@ -186,12 +197,13 @@ function ResourcePanel({ resource, parentId, onChange }: { resource: WorkspaceRe
     {form && <form className="space-y-4 rounded-xl border bg-card p-5" onSubmit={event => { event.preventDefault(); void save(); }}><h3 className="text-lg font-semibold">{editingId === null ? 'Create' : 'Edit'} {resource.label.toLowerCase()}</h3><div className="grid gap-4 md:grid-cols-2">{visibleFields(formSchema).map(([key, field]) => {
       const label = field.label ?? key.replace(/_/g, ' '); const value = form[key]; const update = (value: unknown) => setForm(previous => ({ ...previous, [key]: value }));
       return <div key={key} className="space-y-2"><Label htmlFor={`field-${key}`}>{label}{field.required ? ' *' : ''}</Label>
-        {field.type === 'boolean' ? <input id={`field-${key}`} type="checkbox" checked={Boolean(value)} onChange={event => update(event.target.checked)} /> : field.type === 'file upload' || field.type === 'file' || field.type === 'image upload' ? <Input id={`field-${key}`} type="file" required={field.required && editingId === null} onChange={event => update(event.target.files?.[0])} /> : field.choices || relationEndpoints[key] ? <select id={`field-${key}`} className="block w-full rounded-md border bg-background p-2" value={typeof value === 'object' && value !== null && 'id' in value ? String(value.id) : String(value ?? '')} required={field.required} onChange={event => update(event.target.value)}><option value="">Choose {label.toLowerCase()}</option>{field.choices ? field.choices.map(choice => <option key={String(choice.value)} value={String(choice.value)}>{choice.display_name}</option>) : (lookups[key] ?? []).map(row => <option key={String(row.id)} value={String(row.id)}>{title(row)}</option>)}</select> : <Input id={`field-${key}`} type={sensitive.test(key) ? 'password' : ['integer', 'float', 'decimal'].includes(field.type) ? 'number' : /email/.test(key) ? 'email' : field.type === 'datetime' ? 'datetime-local' : field.type === 'date' ? 'date' : 'text'} step="any" maxLength={field.max_length} value={inputValue(value, field.type)} required={field.required} onChange={event => update(event.target.value)} />}
+        {field.type === 'boolean' ? <input id={`field-${key}`} type="checkbox" checked={Boolean(value)} onChange={event => update(event.target.checked)} /> : field.type === 'file upload' || field.type === 'file' || field.type === 'image upload' ? <Input id={`field-${key}`} type="file" required={field.required && editingId === null} onChange={event => update(event.target.files?.[0])} /> : key === 'visible_projects' ? <select id={`field-${key}`} aria-label={label} multiple className="block min-h-32 w-full rounded-md border bg-background p-2" value={Array.isArray(value) ? value.map(String) : []} onChange={event => update(Array.from(event.target.selectedOptions, option => option.value))}>{(lookups[key] ?? []).map(row => <option key={String(row.id)} value={String(row.id)}>{title(row)}</option>)}</select> : field.choices || relationEndpoints[key] ? <select id={`field-${key}`} className="block w-full rounded-md border bg-background p-2" value={typeof value === 'object' && value !== null && 'id' in value ? String(value.id) : String(value ?? '')} required={field.required} onChange={event => update(event.target.value)}><option value="">Choose {label.toLowerCase()}</option>{field.choices ? field.choices.map(choice => <option key={String(choice.value)} value={String(choice.value)}>{choice.display_name}</option>) : (lookups[key] ?? []).map(row => <option key={String(row.id)} value={String(row.id)}>{title(row)}</option>)}</select> : <Input id={`field-${key}`} type={sensitive.test(key) ? 'password' : ['integer', 'float', 'decimal'].includes(field.type) ? 'number' : /email/.test(key) ? 'email' : field.type === 'datetime' ? 'datetime-local' : field.type === 'date' ? 'date' : 'text'} step="any" maxLength={field.max_length} value={inputValue(value, field.type)} required={field.required} onChange={event => update(event.target.value)} />}
         {field.help_text && <p className="text-xs text-muted-foreground">{field.help_text}</p>}</div>;
     })}</div><div className="flex gap-2"><Button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button><Button type="button" variant="outline" disabled={busy} onClick={() => setForm(null)}>Cancel</Button></div></form>}
     <Input aria-label={`Search ${resource.label}`} placeholder={`Search ${resource.label.toLowerCase()} on this page`} value={query} onChange={event => setQuery(event.target.value)} />
     {loading ? <p role="status">Loading…</p> : rows.length === 0 ? <p className="rounded-xl border border-dashed p-8 text-center text-muted-foreground">No {resource.label.toLowerCase()} yet.</p> : <div className="grid gap-4 md:grid-cols-2">{rows.filter(row => title(row).toLowerCase().includes(query.toLowerCase())).map(row => <article key={String(row.id)} className="space-y-3 rounded-xl border bg-card p-5"><h3 className="font-semibold">{title(row)}</h3><dl className="grid grid-cols-2 gap-2 text-sm">{Object.entries(row).filter(([key, value]) => !hidden.test(key) && !sensitive.test(key) && typeof value !== 'object' && ['status', 'description', 'source', 'category', 'duration', 'duration_seconds', 'is_active', 'is_public', 'priority', 'total_issues', 'overall_score', 'target_level', 'project_name', 'type', 'component_type', 'frame_rate'].includes(key)).slice(0, 8).map(([key, value]) => <div key={key}><dt className="capitalize text-muted-foreground">{key.replace(/_/g, ' ')}</dt><dd>{String(value ?? '—')}</dd></div>)}</dl><div className="flex flex-wrap gap-2"><Button variant="outline" disabled={busy} onClick={async () => { try { setReport((await api.get(`${resource.endpoint}${row.id}/`)).data); } catch (failure) { setError(message(failure)); } }}>Details</Button>{!resource.readOnly && Object.keys(schema).length > 0 && <><Button variant="outline" disabled={busy} onClick={() => void openForm(row)}>Edit</Button><Button variant="outline" disabled={busy} onClick={() => void remove(row)}>Delete</Button></>}{resource.actions?.filter(action => action.detail).map(action => <Button key={action.label} variant="outline" disabled={busy} onClick={() => void run(action, row)}>{action.label}</Button>)}</div></article>)}</div>}
     {(previous || next) && <div className="flex gap-2"><Button disabled={!previous || loading} variant="outline" onClick={() => previous && void load(previous)}>Previous</Button><Button disabled={!next || loading} variant="outline" onClick={() => next && void load(next)}>Next</Button></div>}
+    {clientInvitation && <section aria-label="Client invitation" className="space-y-2 rounded-xl border border-primary/30 bg-muted/30 p-4"><h3 className="font-semibold">Client review invitation</h3><p className="break-all text-sm">{clientInvitation.url}</p>{clientInvitation.expiresAt && <p className="text-xs text-muted-foreground">Expires {new Date(clientInvitation.expiresAt).toLocaleString()}.</p>}<div className="flex gap-2"><Button variant="outline" onClick={() => { if (!navigator.clipboard?.writeText) { setError('Clipboard access is unavailable. Open the portal link and copy it from the address bar.'); return; } void navigator.clipboard.writeText(new URL(clientInvitation.url, window.location.origin).toString()).then(() => setNotice('Invitation link copied.')).catch(() => setError('Clipboard access failed. Open the portal link and copy it from the address bar.')); }}>Copy review link</Button><a className="inline-flex h-10 items-center rounded-md border px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" href={clientInvitation.url}>Open client portal</a></div><p className="text-xs text-muted-foreground">This link grants read-only access to the projects selected for this client until it expires or is revoked.</p></section>}
     {report !== null && <aside className="space-y-3 rounded-xl border p-5"><Button variant="outline" onClick={() => setReport(null)}>Close details</Button><AIResultReport value={safeReport(report)} /></aside>}
   </section>;
 }

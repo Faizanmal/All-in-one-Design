@@ -1,0 +1,26 @@
+{
+  "version": "text-to-design-eval-v1",
+  "source": "deterministic layout fixtures; provider not called",
+  "cases": [
+    {"id":"logo-01","category":"logo","prompt":"Logo for a mountain coffee brand named Peak & Pine","brand":"Peak & Pine","mark":"mountain"},
+    {"id":"logo-02","category":"logo","prompt":"Minimal monogram logo for Lumen Studio","brand":"Lumen Studio","mark":"letter"},
+    {"id":"logo-03","category":"logo","prompt":"Eco wellness logo for Verdant","brand":"Verdant","mark":"circle"},
+    {"id":"logo-04","category":"logo","prompt":"Industrial mobility logo for Axle Works","brand":"Axle Works","mark":"hexagon"},
+    {"id":"logo-05","category":"logo","prompt":"Abstract technology logo for Northstar AI","brand":"Northstar AI","mark":"abstract"},
+    {"id":"social-01","category":"social","format":"split","prompt":"Instagram launch post for Ember Coffee: 'A brighter morning starts here' CTA 'Shop now'","brand":"Ember Coffee","headline":"A brighter morning starts here","cta":"Shop now"},
+    {"id":"social-02","category":"social","format":"stacked","prompt":"Summer sale social post for Sol Swim with 30 percent off","brand":"Sol Swim","headline":"Make room for sunshine","cta":"Shop the sale"},
+    {"id":"social-03","category":"social","format":"centered","prompt":"Social announcement for Field Notes botanical skincare","brand":"Field Notes","headline":"Care that grows with you","cta":"Explore care"},
+    {"id":"social-04","category":"social","format":"banner","prompt":"Social promo for Orbit headphones, immersive sound all day","brand":"Orbit Audio","headline":"Find your own frequency","cta":"Listen now"},
+    {"id":"social-05","category":"social","format":"split","prompt":"Instagram post for local bakery Hearth & Grain","brand":"Hearth & Grain","headline":"Good things take dough","cta":"Visit today"},
+    {"id":"marketing-01","category":"marketing","format":"split","prompt":"Product launch poster for a compact espresso maker","brand":"Morrow","headline":"Your café, right here","cta":"Discover Morrow"},
+    {"id":"marketing-02","category":"marketing","format":"stacked","prompt":"Event flyer for a community garden open day","brand":"Open Garden","headline":"Meet us where it grows","cta":"Join the day"},
+    {"id":"marketing-03","category":"marketing","format":"centered","prompt":"Marketing graphic for a sustainable travel guide","brand":"Good Miles","headline":"Travel lighter, see more","cta":"Get the guide"},
+    {"id":"marketing-04","category":"marketing","format":"banner","prompt":"Website banner for a new project management tool","brand":"Loopwork","headline":"Make room for focused work","cta":"Try it free"},
+    {"id":"marketing-05","category":"marketing","format":"split","prompt":"Campaign creative for a neighborhood flower shop","brand":"Petal Post","headline":"A little joy goes a long way","cta":"Send flowers"},
+    {"id":"ui-01","category":"ui","shell":"sidebar","prompt":"Fitness dashboard with weekly stats and workout activity","title":"FitTrack"},
+    {"id":"ui-02","category":"ui","shell":"plain","prompt":"Travel booking landing page with a destination search form","title":"Go Anywhere"},
+    {"id":"ui-03","category":"ui","shell":"topbar","prompt":"Finance dashboard with balances, spending chart and recent payments","title":"Northline Finance"},
+    {"id":"ui-04","category":"ui","shell":"plain","prompt":"SaaS pricing page with three plans and a clear signup action","title":"Relay Cloud"},
+    {"id":"ui-05","category":"ui","shell":"sidebar","prompt":"Team workspace dashboard with projects, tasks and member activity","title":"Studio Desk"}
+  ]
+}

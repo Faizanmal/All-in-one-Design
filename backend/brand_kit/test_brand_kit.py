@@ -87,3 +87,15 @@ class TestBrandKitAPI:
     def test_brand_kit_unauthenticated(self, api_client, db):
         response = api_client.get('/api/v1/brand-kit/enforcement/')
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+    def test_other_accounts_cannot_read_an_enforcement_record(self, auth_client, django_user_model):
+        other = django_user_model.objects.create_user(username='other-brand-owner', password='pw')
+        other_system = DesignSystem.objects.create(user=other, name='Private brand')
+        private_policy = BrandKitEnforcement.objects.create(design_system=other_system, lock_color_picker=True)
+
+        listed = auth_client.get('/api/v1/brand-kit/enforcement/')
+        detail = auth_client.get(f'/api/v1/brand-kit/enforcement/{private_policy.id}/')
+
+        assert listed.status_code == status.HTTP_200_OK
+        assert str(private_policy.id) not in str(listed.data)
+        assert detail.status_code == status.HTTP_404_NOT_FOUND

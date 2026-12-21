@@ -1,0 +1,39 @@
+{
+  "requests": 1,
+  "elapsed_seconds": 0.178,
+  "requests_per_second": 5.63,
+  "latency_ms": {
+    "p50": 167.36,
+    "p95": 167.36,
+    "p99": 167.36,
+    "max": 167.36
+  },
+  "http_status_counts": {
+    "None": 1
+  },
+  "error_count": 1,
+  "error_rate": 1.0,
+  "error_traces": [
+    {
+      "status": null,
+      "trace_id": null,
+      "error": "URLError"
+    }
+  ],
+  "budgets": {
+    "p95_ms": 500,
+    "error_rate": 0.01
+  },
+  "slo_status": "blocked_or_fail",
+  "schema_version": 1,
+  "measured_at": "2026-12-01T06:47:03.119692+00:00",
+  "base_url": "http://127.0.0.1:8000",
+  "paths": [
+    "/health/",
+    "/health/ready/"
+  ],
+  "concurrency": 1,
+  "requested_duration_seconds": 1.0,
+  "request_timeout_seconds": 0.2,
+  "max_requests": 1
+}

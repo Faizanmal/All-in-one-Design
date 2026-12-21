@@ -40,8 +40,31 @@ CHANNEL_LAYERS = {
 SECURE_SSL_REDIRECT = False
 SESSION_COOKIE_SECURE = False
 CSRF_COOKIE_SECURE = False
+SECURE_HSTS_SECONDS = 0
+SECURITY_HEADERS_ENFORCE = True
+OPTIMISTIC_SAVE_CONCURRENCY = True
+PROJECT_SOFT_DELETE = True
 
 EMAIL_BACKEND = 'django.core.mail.backends.locmem.EmailBackend'
+CELERY_TASK_ALWAYS_EAGER = True
+CELERY_TASK_EAGER_PROPAGATES = True
 PASSWORD_HASHERS = [
     'django.contrib.auth.hashers.MD5PasswordHasher',
 ]
+
+# Avoid cross-test AI burst throttle bleed (view-level AIGenerationThrottle / AIBurstThrottle)
+REST_FRAMEWORK = {
+    **REST_FRAMEWORK,  # noqa: F405
+    'DEFAULT_THROTTLE_RATES': {
+        **(REST_FRAMEWORK.get('DEFAULT_THROTTLE_RATES') or {}),  # noqa: F405
+        'anon': '100000/hour',
+        'user': '100000/hour',
+        'ai_generation': '100000/hour',
+        'burst': '100000/minute',
+    },
+}
+
+# Abuse limits on by default in tests (opt-out per-test via override_settings)
+ABUSE_LIMITS_ENFORCE = True
+ABUSE_MAX_CONCURRENT_AI = 2
+ABUSE_MAX_CONCURRENT_EXPORT = 2

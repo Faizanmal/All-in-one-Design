@@ -1,16 +1,30 @@
 "use client";
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { Canvas, IText, Rect, Circle, Image as FabricImage, Triangle, Line, Point } from 'fabric';
+import { Canvas, IText, Textbox, Rect, Circle, Image as FabricImage, Triangle, Line, Point } from 'fabric';
 import type { FabricObject } from 'fabric';
 import { AdvancedCanvasRenderer } from './AdvancedCanvasRenderer';
 import { getBearerAuthHeader } from '@/lib/auth-token';
+import { EditorCommandBus, ReplaceDocumentCommand } from '@/lib/editor-command-bus';
+import { AlignmentGuides } from './AlignmentGuides';
+import { sceneDeltaToParent } from '@/lib/canvas-geometry';
+import { addTextStyleMetadataToSvg, findMissingTextFonts, migrateTextDocumentToV1, normalizeTextStyle, syncTextStyleFromFabric, toFabricTextProps, TEXT_STYLE_SCHEMA_VERSION } from '@/lib/text-style-schema';
+import { layoutBoxes, type LayoutBox } from '@/lib/deterministic-auto-layout';
+import { ComponentLibrary } from './ComponentLibrary';
+import type { CritiqueOperation, CritiqueProperty } from '@/lib/design-critique';
+import { applyStyleTransfer, type StyleTransferResult } from '@/lib/style-transfer';
+import { applySemanticEditToDocument, type SemanticEditPlan } from '@/lib/semantic-edit-agent';
 
 const MAX_HISTORY = 50;
 
 // Fabric 7 defaults originX/originY to center. The placement math here assumes
 // top-left anchoring, so pin it rather than inherit the default.
 const TOP_LEFT = { originX: 'left', originY: 'top' } as const;
+
+// Fabric's native text properties remain the rendering source; this custom field
+// carries the versioned editor contract through Fabric JSON and SVG round trips.
+IText.customProperties = [...new Set([...IText.customProperties, 'text_style', 'campaign_shared_copy_id'])];
+Textbox.customProperties = [...new Set([...Textbox.customProperties, 'text_style', 'campaign_shared_copy_id'])];
 
 export interface CanvasExportOptions {
   format?: 'png' | 'jpeg' | 'jpg';
@@ -50,6 +64,13 @@ const isCanvasDestroyed = (target?: Canvas | null): boolean => {
   return Boolean(t.disposed || t.destroyed);
 };
 
+const serializeCanvasDocument = (canvas: Canvas, source?: Record<string, unknown>) => migrateTextDocumentToV1({
+  ...(source || {}),
+  ...canvas.toJSON(),
+  schema_version: typeof source?.schema_version === 'number' ? source.schema_version : 1,
+  text_style_schema_version: TEXT_STYLE_SCHEMA_VERSION,
+});
+
 export const CanvasEditor: React.FC<CanvasEditorProps> = ({
 
   width = 1920,
@@ -66,10 +87,13 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
   const [canvas, setCanvas] = useState<Canvas | null>(null);
   const [, setSelectedObject] = useState<FabricObject | null>(null);
   const rendererRef = useRef<AdvancedCanvasRenderer | null>(null);
-  const historyRef = useRef<string[]>([]);
-  const historyIndexRef = useRef<number>(-1);
+  const commandBusRef = useRef<EditorCommandBus<Record<string, unknown>> | null>(null);
   const isUndoingRef = useRef<boolean>(false);
   const displayScaleRef = useRef(1);
+  const zoomToFitRef = useRef<() => void>(() => {});
+  const [displayScale, setDisplayScale] = useState(1);
+  const [selectedObjectCount, setSelectedObjectCount] = useState(0);
+  const [layoutStatus, setLayoutStatus] = useState('');
   const scaleOuterRef = useRef<HTMLDivElement>(null);
   const onSelectionChangeRef = useRef(onSelectionChange);
   onSelectionChangeRef.current = onSelectionChange;
@@ -77,8 +101,6 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
   // Initialize canvas once (avoid repeated initializations)
   useEffect(() => {
     if (!canvasRef.current) return;
-
-    let mounted = true;
 
     const canvasElement = canvasRef.current as FabricCanvasElement;
     if (!canvasElement || !canvasElement.getContext) return;
@@ -145,39 +167,35 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
       }
     }) as unknown as typeof fabricCanvas.clear;
 
-    // Load initial data if provided
-    if (initialData) {
-      const controller = new AbortController();
-      loadControllerRef.current = controller;
-
-      const components = initialData.components as unknown[] | undefined;
-      const hasFabricObjects = Array.isArray(initialData.objects);
-      const hasAIComponents = Array.isArray(components) && components.length > 0 && !hasFabricObjects;
-
-      if (hasAIComponents) {
-        // AI logo/layout payloads use components[] — render via AdvancedCanvasRenderer
-        const renderer = new AdvancedCanvasRenderer(fabricCanvas);
-        rendererRef.current = renderer;
-        renderer.renderAIResult(initialData as Parameters<AdvancedCanvasRenderer['renderAIResult']>[0]);
-      } else {
-        fabricCanvas
-          .loadFromJSON(initialData as Record<string, unknown>, undefined, {
-            signal: controller.signal,
-          })
-          .then(() => {
-            if (!mounted || fabricCanvas.disposed) return;
-            fabricCanvas.renderAll();
-          })
-          .catch((error) => {
-            if (!controller.signal.aborted) {
-              console.error(error);
-            }
-          });
-      }
-    }
+    const getSnapshot = () => serializeCanvasDocument(fabricCanvas, initialData);
+    const dispatchHistoryState = () => window.dispatchEvent(new CustomEvent('canvas-history-change', {
+      detail: {
+        canUndo: commandBusRef.current?.canUndo ?? false,
+        canRedo: commandBusRef.current?.canRedo ?? false,
+        undoLabel: commandBusRef.current?.undoLabel ?? null,
+        redoLabel: commandBusRef.current?.redoLabel ?? null,
+      },
+    }));
+    const dispatchChange = (snapshot: Record<string, unknown>) => window.dispatchEvent(
+      new CustomEvent('canvas-local-change', { detail: { design_data: snapshot } })
+    );
+    let lastMissingFontSignature = '';
+    const checkFontAvailability = (snapshot = getSnapshot()) => {
+      const missing = findMissingTextFonts(snapshot, document.fonts);
+      const signature = missing.join('|');
+      if (signature === lastMissingFontSignature) return;
+      lastMissingFontSignature = signature;
+      window.dispatchEvent(new CustomEvent('canvas-font-warning', { detail: { missingFonts: missing } }));
+    };
+    const recheckFonts = () => checkFontAvailability();
+    window.addEventListener('canvas-font-recheck', recheckFonts);
+    document.fonts?.addEventListener('loadingdone', recheckFonts);
+    document.fonts?.addEventListener('loadingerror', recheckFonts);
+    commandBusRef.current = new EditorCommandBus(getSnapshot(), MAX_HISTORY);
 
     const notifySelection = (objects: FabricObject[]) => {
       setSelectedObject(objects[0] || null);
+      setSelectedObjectCount(objects.length);
       onSelectionChangeRef.current?.(objects);
       window.dispatchEvent(
         new CustomEvent('canvas-selection-change', {
@@ -187,45 +205,77 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
     };
 
     // Event listeners
-    fabricCanvas.on('selection:created', (e: { selected?: FabricObject[] }) => {
+    const handleSelectionCreated = (e: { selected?: FabricObject[] }) => {
       notifySelection(e.selected || []);
-    });
+    };
 
-    fabricCanvas.on('selection:updated', (e: { selected?: FabricObject[] }) => {
+    const handleSelectionUpdated = (e: { selected?: FabricObject[] }) => {
       notifySelection(e.selected || []);
-    });
+    };
 
-    fabricCanvas.on('selection:cleared', () => {
+    const handleSelectionCleared = () => {
       notifySelection([]);
-    });
+    };
+    fabricCanvas.on('selection:created', handleSelectionCreated);
+    fabricCanvas.on('selection:updated', handleSelectionUpdated);
+    fabricCanvas.on('selection:cleared', handleSelectionCleared);
 
-    // History tracking (capped to avoid unbounded memory growth)
+    // Commit one reversible document snapshot for each completed Fabric operation.
     const saveHistory = () => {
+      if (isUndoingRef.current || !commandBusRef.current) return;
+      const snapshot = getSnapshot();
+      const before = JSON.stringify(commandBusRef.current.current);
+      commandBusRef.current.execute(new ReplaceDocumentCommand(snapshot));
+      if (JSON.stringify(commandBusRef.current.current) === before) return;
+      dispatchChange(snapshot);
+      dispatchHistoryState();
+      checkFontAvailability(snapshot);
+    };
+
+    // Capture intermediate pointer edits for autosave without flooding undo history.
+    let lastTransientChange = 0;
+    const saveTransientChange = () => {
       if (isUndoingRef.current) return;
-      const json = JSON.stringify(fabricCanvas.toJSON());
-      historyRef.current = historyRef.current.slice(0, historyIndexRef.current + 1);
-      historyRef.current.push(json);
-      if (historyRef.current.length > MAX_HISTORY) {
-        const overflow = historyRef.current.length - MAX_HISTORY;
-        historyRef.current = historyRef.current.slice(overflow);
-      }
-      historyIndexRef.current = historyRef.current.length - 1;
-      window.dispatchEvent(new CustomEvent('canvas-local-change'));
+      const now = Date.now();
+      if (now - lastTransientChange < 150) return;
+      lastTransientChange = now;
+      dispatchChange(getSnapshot());
     };
 
     fabricCanvas.on('object:added', saveHistory);
     fabricCanvas.on('object:removed', saveHistory);
     fabricCanvas.on('object:modified', saveHistory);
+    fabricCanvas.on('object:moving', saveTransientChange);
+    fabricCanvas.on('object:scaling', saveTransientChange);
+    fabricCanvas.on('object:rotating', saveTransientChange);
+    dispatchHistoryState();
 
-    // Save initial state
-    saveHistory();
+    // Property-panel and toolbar edits that do not produce a Fabric object event
+    // still enter the same undo history. Our own snapshots carry design_data.
+    const recordExternalChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ design_data?: unknown }>).detail;
+      if (!detail?.design_data) saveHistory();
+    };
+    window.addEventListener('canvas-local-change', recordExternalChange);
 
     setCanvas(fabricCanvas);
     rendererRef.current = new AdvancedCanvasRenderer(fabricCanvas);
     onCanvasReady?.(fabricCanvas);
 
     return () => {
-      mounted = false;
+      window.removeEventListener('canvas-local-change', recordExternalChange);
+      window.removeEventListener('canvas-font-recheck', recheckFonts);
+      document.fonts?.removeEventListener('loadingdone', recheckFonts);
+      document.fonts?.removeEventListener('loadingerror', recheckFonts);
+      fabricCanvas.off('selection:created', handleSelectionCreated);
+      fabricCanvas.off('selection:updated', handleSelectionUpdated);
+      fabricCanvas.off('selection:cleared', handleSelectionCleared);
+      fabricCanvas.off('object:added', saveHistory);
+      fabricCanvas.off('object:removed', saveHistory);
+      fabricCanvas.off('object:modified', saveHistory);
+      fabricCanvas.off('object:moving', saveTransientChange);
+      fabricCanvas.off('object:scaling', saveTransientChange);
+      fabricCanvas.off('object:rotating', saveTransientChange);
       loadControllerRef.current?.abort();
       loadControllerRef.current = null;
       rendererRef.current = null;
@@ -243,7 +293,7 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
       }
       setCanvas(null);
     };
-  }, [width, height, backgroundColor, initialData, onCanvasReady]);
+  }, [width, height, backgroundColor, onCanvasReady]);
 
   // Update canvas dimensions and background when props change
   useEffect(() => {
@@ -290,33 +340,46 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
     const controller = new AbortController();
     loadControllerRef.current = controller;
 
-    let mounted = true;
     const components = initialData.components as unknown[] | undefined;
     const hasFabricObjects = Array.isArray(initialData.objects);
     const hasAIComponents = Array.isArray(components) && components.length > 0 && !hasFabricObjects;
 
     const apply = async () => {
+      isUndoingRef.current = true;
       if (hasAIComponents) {
         const renderer = rendererRef.current ?? new AdvancedCanvasRenderer(fabricCanvas);
         rendererRef.current = renderer;
         renderer.renderAIResult(initialData as Parameters<AdvancedCanvasRenderer['renderAIResult']>[0]);
-        return;
+      } else {
+        await fabricCanvas.loadFromJSON(migrateTextDocumentToV1(initialData), undefined, {
+          signal: controller.signal,
+        });
       }
-      await fabricCanvas.loadFromJSON(initialData as Record<string, unknown>, undefined, {
-        signal: controller.signal,
-      });
-      if (!mounted || fabricCanvas.disposed) return;
+      if (controller.signal.aborted || fabricCanvas.disposed) return;
       fabricCanvas.renderAll();
+      commandBusRef.current?.reset(serializeCanvasDocument(fabricCanvas, initialData));
+      // Open saved artboards at a usable scale; large documents otherwise render
+      // centered at 1:1 and can begin entirely outside the editor viewport.
+      requestAnimationFrame(() => {
+        if (!controller.signal.aborted && !fabricCanvas.disposed) zoomToFitRef.current();
+      });
+      window.dispatchEvent(new CustomEvent('canvas-font-warning', {
+        detail: { missingFonts: findMissingTextFonts(serializeCanvasDocument(fabricCanvas, initialData), document.fonts) },
+      }));
+      isUndoingRef.current = false;
+      window.dispatchEvent(new CustomEvent('canvas-history-change', {
+        detail: { canUndo: false, canRedo: false, undoLabel: null, redoLabel: null },
+      }));
     };
 
     apply().catch((error) => {
+      isUndoingRef.current = false;
       if (!controller.signal.aborted) {
-        console.error(error);
+        window.dispatchEvent(new CustomEvent('canvas-command-error', { detail: { message: 'Could not load this canvas state.' } }));
       }
     });
 
     return () => {
-      mounted = false;
       controller.abort();
       loadControllerRef.current = null;
     };
@@ -332,47 +395,48 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
   // Save canvas state
   const handleSave = useCallback(() => {
     if (!canvas || isCanvasDestroyed(canvas) || !onSave) return;
-    const json = canvas.toJSON();
+    const json = serializeCanvasDocument(canvas, initialData);
     onSave(json);
-  }, [canvas, onSave]);
+  }, [canvas, initialData, onSave]);
+
+  const applyHistorySnapshot = useCallback(async (snapshot: Record<string, unknown>) => {
+    if (!canvas || isCanvasDestroyed(canvas)) return;
+    isUndoingRef.current = true;
+    try {
+      await canvas.loadFromJSON(migrateTextDocumentToV1(snapshot));
+      if (isCanvasDestroyed(canvas)) return;
+      canvas.renderAll();
+      const canonical = serializeCanvasDocument(canvas, snapshot);
+      window.dispatchEvent(new CustomEvent('canvas-local-change', { detail: { design_data: canonical } }));
+      window.dispatchEvent(new CustomEvent('canvas-history-change', {
+        detail: {
+          canUndo: commandBusRef.current?.canUndo ?? false,
+          canRedo: commandBusRef.current?.canRedo ?? false,
+          undoLabel: commandBusRef.current?.undoLabel ?? null,
+          redoLabel: commandBusRef.current?.redoLabel ?? null,
+        },
+      }));
+    } catch {
+      commandBusRef.current?.reset(serializeCanvasDocument(canvas, initialData));
+      window.dispatchEvent(new CustomEvent('canvas-command-error', { detail: { message: 'Undo or redo failed. The current canvas state was preserved.' } }));
+    } finally {
+      isUndoingRef.current = false;
+    }
+  }, [canvas, initialData]);
 
   // Undo
   const undo = useCallback(() => {
-    if (!canvas || isCanvasDestroyed(canvas) || historyIndexRef.current <= 0) return;
-    isUndoingRef.current = true;
-    historyIndexRef.current -= 1;
-    const json = historyRef.current[historyIndexRef.current];
-    canvas
-      .loadFromJSON(JSON.parse(json))
-      .then(() => {
-        if (isCanvasDestroyed(canvas)) {
-          isUndoingRef.current = false;
-          return;
-        }
-        canvas.renderAll();
-        isUndoingRef.current = false;
-      })
-      .catch(console.error);
-  }, [canvas]);
+    if (!canvas || isCanvasDestroyed(canvas)) return;
+    const snapshot = commandBusRef.current?.undo();
+    if (snapshot) void applyHistorySnapshot(snapshot);
+  }, [applyHistorySnapshot, canvas]);
 
   // Redo
   const redo = useCallback(() => {
-    if (!canvas || isCanvasDestroyed(canvas) || historyIndexRef.current >= historyRef.current.length - 1) return;
-    isUndoingRef.current = true;
-    historyIndexRef.current += 1;
-    const json = historyRef.current[historyIndexRef.current];
-    canvas
-      .loadFromJSON(JSON.parse(json))
-      .then(() => {
-        if (isCanvasDestroyed(canvas)) {
-          isUndoingRef.current = false;
-          return;
-        }
-        canvas.renderAll();
-        isUndoingRef.current = false;
-      })
-      .catch(console.error);
-  }, [canvas]);
+    if (!canvas || isCanvasDestroyed(canvas)) return;
+    const snapshot = commandBusRef.current?.redo();
+    if (snapshot) void applyHistorySnapshot(snapshot);
+  }, [applyHistorySnapshot, canvas]);
 
   // Get auto-position for new objects
   const getAutoPosition = useCallback((canvasInstance: Canvas) => {
@@ -392,6 +456,8 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
       left: x, top: y,
       fontSize: 24, fontFamily: 'Arial', fill: '#000000',
     });
+    const style = normalizeTextStyle(undefined, textObj as unknown as Record<string, unknown>);
+    textObj.set({ ...toFabricTextProps(style), text_style: style });
     canvas.add(textObj as unknown as FabricObject);
     canvas.setActiveObject(textObj as unknown as FabricObject);
     canvas.renderAll();
@@ -518,6 +584,7 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
     if (!canvas) return;
     const next = Math.min(3, Math.max(0.1, scale));
     displayScaleRef.current = next;
+    setDisplayScale(next);
 
     canvas.setZoom(1);
     canvas.setViewportTransform([1, 0, 0, 1, 0, 0]);
@@ -569,6 +636,7 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
     const scale = Math.min(1, availW / width, availH / height);
     applyDisplayScale(scale);
   }, [canvas, width, height, applyDisplayScale]);
+  zoomToFitRef.current = zoomToFit;
 
   // Group selected
   const groupSelected = useCallback(() => {
@@ -649,18 +717,25 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
 
   // Export as SVG
   const exportAsSVG = useCallback(() => {
-    if (!canvas) return;
-
-    const svg = canvas.toSVG();
-    const blob = new Blob([svg], { type: 'image/svg+xml' });
-    const url = URL.createObjectURL(blob);
-
-    const link = document.createElement('a');
-    link.download = 'design.svg';
-    link.href = url;
-    link.click();
-    URL.revokeObjectURL(url);
-  }, [canvas]);
+    if (!canvas || isCanvasDestroyed(canvas)) return;
+    let url: string | undefined;
+    try {
+      const svg = addTextStyleMetadataToSvg(canvas.toSVG(), serializeCanvasDocument(canvas, initialData));
+      const blob = new Blob([svg], { type: 'image/svg+xml' });
+      url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.download = 'design.svg';
+      link.href = url;
+      link.click();
+      window.dispatchEvent(new CustomEvent('canvas-exported', { detail: { format: 'svg' } }));
+    } catch {
+      window.dispatchEvent(new CustomEvent('canvas-command-error', {
+        detail: { message: 'SVG export failed. Your editable canvas is unchanged; retry the export or save a JSON copy.' },
+      }));
+    } finally {
+      if (url) URL.revokeObjectURL(url);
+    }
+  }, [canvas, initialData]);
 
   // Export as PDF (backend first; fall back to high-res PNG so the user still gets an export)
   const exportAsPDF = useCallback(async (projectId: number) => {
@@ -698,12 +773,36 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
 
   const applyObjectProperty = useCallback((property: string, value: unknown) => {
     if (!canvas || isCanvasDestroyed(canvas)) return;
+    if (typeof value === 'number' && !Number.isFinite(value)) {
+      window.dispatchEvent(new CustomEvent('canvas-command-error', { detail: { message: 'Enter a finite value for this property.' } }));
+      return;
+    }
+    if ((property === 'width' || property === 'height') && typeof value === 'number' && value <= 0) {
+      window.dispatchEvent(new CustomEvent('canvas-command-error', { detail: { message: 'Width and height must be greater than zero.' } }));
+      return;
+    }
     const active = canvas.getActiveObjects();
     if (!active.length) return;
 
+    const textStyleField: Record<string, string> = {
+      fontFamily: 'font_family', fontSize: 'font_size_px', fontWeight: 'font_weight',
+      fontStyle: 'font_style', textAlign: 'text_align', lineHeight: 'line_height',
+      charSpacing: 'letter_spacing', direction: 'direction', underline: 'underline',
+      linethrough: 'linethrough', overline: 'overline',
+    };
+    const canonicalField = textStyleField[property];
+    if (canonicalField && typeof (active[0] as FabricObject & { text?: unknown }).text === 'string') {
+      try {
+        normalizeTextStyle({ ...syncTextStyleFromFabric(active[0] as unknown as Record<string, unknown>), [canonicalField]: value });
+      } catch (error) {
+        window.dispatchEvent(new CustomEvent('canvas-command-error', {
+          detail: { message: error instanceof Error ? error.message : 'Invalid text style value.' },
+        }));
+        return;
+      }
+    }
+
     const propMap: Record<string, string> = {
-      x: 'left',
-      y: 'top',
       rotation: 'angle',
       borderRadius: 'rx',
       blendMode: 'globalCompositeOperation',
@@ -714,6 +813,14 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
     active.forEach((obj) => {
       if (property === 'opacity' && typeof value === 'number') {
         obj.set('opacity', value > 1 ? value / 100 : value);
+      } else if ((property === 'x' || property === 'y') && typeof value === 'number') {
+        const bounds = obj.getBoundingRect();
+        const delta = property === 'x' ? { x: value - bounds.left, y: 0 } : { x: 0, y: value - bounds.top };
+        const localDelta = sceneDeltaToParent(delta, obj.group?.calcTransformMatrix());
+        obj.set({ left: (obj.left || 0) + localDelta.x, top: (obj.top || 0) + localDelta.y });
+      } else if ((property === 'width' || property === 'height') && typeof value === 'number') {
+        const base = property === 'width' ? obj.width : obj.height;
+        if (base && base > 0) obj.set(property === 'width' ? 'scaleX' : 'scaleY', value / base);
       } else if (property === 'shadow') {
         obj.set('shadow', value as never);
       } else if (property === 'group') {
@@ -726,6 +833,9 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
         }
       }
       obj.setCoords();
+      if (typeof (obj as FabricObject & { text?: unknown }).text === 'string') {
+        obj.set('text_style', syncTextStyleFromFabric(obj as unknown as Record<string, unknown>));
+      }
     });
     canvas.requestRenderAll();
     window.dispatchEvent(new CustomEvent('canvas-local-change'));
@@ -735,6 +845,147 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
     if (!canvas || isCanvasDestroyed(canvas)) return [];
     return canvas.getActiveObjects();
   }, [canvas]);
+
+  const applyCritiqueFix = useCallback((elementId: string, operations: CritiqueOperation[]) => {
+    if (!canvas || isCanvasDestroyed(canvas) || !elementId || !operations.length) return { ok: false, reason: 'Canvas is unavailable or this finding has no safe fix.' };
+    const allowed = new Set<CritiqueProperty>(['fontSize', 'fill', 'left', 'top']);
+    let target: (FabricObject & { id?: string; locked?: boolean; is_locked?: boolean; isLocked?: boolean }) | undefined;
+    const seek = (objects: FabricObject[], prefix = '') => {
+      for (let index = 0; index < objects.length; index += 1) {
+        const object = objects[index] as FabricObject & { id?: string; getObjects?: () => FabricObject[] };
+        const id = object.id || `${prefix}${index}`;
+        if (id === elementId) { target = object; return true; }
+        if (object.type === 'group' && object.getObjects && seek(object.getObjects(), `${id}.`)) return true;
+      }
+      return false;
+    };
+    seek(canvas.getObjects());
+    if (!target) return { ok: false, reason: 'The finding is stale because its element no longer exists.' };
+    if (target.locked || target.is_locked || target.isLocked || target.selectable === false || target.evented === false) return { ok: false, reason: 'This element is locked. Unlock it before applying the fix.' };
+    for (const operation of operations) {
+      if (!allowed.has(operation.property)) return { ok: false, reason: `Unsupported critique property: ${operation.property}.` };
+      if ((target as unknown as Record<string, unknown>)[operation.property] !== operation.expected) return { ok: false, reason: `The ${operation.property} value changed after analysis. Run critique again before applying this fix.` };
+      if (typeof operation.value === 'number' && !Number.isFinite(operation.value)) return { ok: false, reason: 'Fix values must be finite.' };
+    }
+    operations.forEach(operation => target!.set(operation.property as keyof FabricObject, operation.value as never));
+    target.setCoords();
+    if (typeof (target as FabricObject & { text?: unknown }).text === 'string') target.set('text_style', syncTextStyleFromFabric(target as unknown as Record<string, unknown>));
+    canvas.requestRenderAll();
+    // The editor records this change in its normal undo history and autosave queue.
+    window.dispatchEvent(new CustomEvent('canvas-local-change'));
+    return { ok: true as const };
+  }, [canvas]);
+
+  const applySemanticEdit = useCallback((plan: SemanticEditPlan) => {
+    if (!canvas || isCanvasDestroyed(canvas)) return { ok: false, reason: 'Canvas is unavailable. Retry after it finishes loading.' };
+    try {
+      const source = serializeCanvasDocument(canvas, initialData);
+      // Revalidate the complete diff against a fresh snapshot before touching Fabric.
+      applySemanticEditToDocument(source, plan);
+      let objects = canvas.getObjects();
+      let target: (FabricObject & { id?: string }) | undefined;
+      for (let index = 0; index < plan.targetPath.length; index += 1) {
+        target = objects[plan.targetPath[index]] as (FabricObject & { id?: string }) | undefined;
+        if (!target) return { ok: false, reason: 'The target moved after preview. Refresh the preview; no changes were made.' };
+        if (index < plan.targetPath.length - 1) {
+          const group = target as FabricObject & { getObjects?: () => FabricObject[] };
+          objects = group.getObjects?.() || [];
+        }
+      }
+      const id = target?.id || plan.targetPath.join('.');
+      if (!target || id !== plan.targetId) return { ok: false, reason: 'The target changed after preview. Refresh the preview; no changes were made.' };
+      const change = plan.changes[0];
+      target.set(change.property as keyof FabricObject, change.after as never);
+      target.setCoords();
+      if (typeof (target as FabricObject & { text?: unknown }).text === 'string') {
+        target.set('text_style', syncTextStyleFromFabric(target as unknown as Record<string, unknown>));
+      }
+      canvas.requestRenderAll();
+      // Existing command history/autosave owns persistence and undo.
+      window.dispatchEvent(new CustomEvent('canvas-local-change'));
+      return { ok: true as const };
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : 'The edit failed safely; the canvas was not changed.' };
+    }
+  }, [canvas, initialData]);
+
+  const applyDesignStyle = useCallback((styleId: string): { ok: boolean; reason?: string; receipt?: StyleTransferResult } => {
+    if (!canvas || isCanvasDestroyed(canvas)) return { ok: false, reason: 'Canvas is unavailable. Try again after it finishes loading.' };
+    try {
+      const snapshot = serializeCanvasDocument(canvas, initialData);
+      if (!snapshot) return { ok: false, reason: 'The current design could not be read. No changes were made.' };
+      const result = applyStyleTransfer(snapshot, styleId);
+      const targets: FabricObject[] = [];
+      for (const change of result.changes) {
+        let objects = canvas.getObjects();
+        let target: FabricObject | undefined;
+        for (let depth = 0; depth < change.path.length; depth += 1) {
+          target = objects[change.path[depth]];
+          if (!target) return { ok: false, reason: 'The design changed while style transfer was being prepared. Run it again.' };
+          if (depth < change.path.length - 1) {
+            const group = target as FabricObject & { getObjects?: () => FabricObject[] };
+            objects = group.getObjects?.() || [];
+          }
+        }
+        const lockState = target as (FabricObject & { locked?: boolean; is_locked?: boolean; isLocked?: boolean }) | undefined;
+        if (!target || lockState?.locked || lockState?.is_locked || lockState?.isLocked || target.selectable === false || target.evented === false) return { ok: false, reason: 'A target element is locked. No changes were made.' };
+        targets.push(target);
+      }
+      result.changes.forEach((change, index) => {
+        const target = targets[index];
+        target.set(change.property as keyof FabricObject, change.after as never);
+        if (change.property === 'fontFamily' && typeof (target as FabricObject & { text?: unknown }).text === 'string') {
+          target.set('text_style', syncTextStyleFromFabric(target as unknown as Record<string, unknown>));
+        }
+        target.setCoords();
+      });
+      canvas.requestRenderAll();
+      // One local-change event records a single reversible history snapshot and autosave.
+      window.dispatchEvent(new CustomEvent('canvas-local-change'));
+      return { ok: true, receipt: result };
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : 'Style transfer failed before applying changes.' };
+    }
+  }, [canvas, initialData]);
+
+  const applyAutoLayout = useCallback((direction: 'row' | 'column') => {
+    if (!canvas || isCanvasDestroyed(canvas)) return;
+    const selected = canvas.getActiveObjects();
+    if (selected.length < 2) {
+      setLayoutStatus('Select at least two objects to apply auto layout.');
+      return;
+    }
+    try {
+      const bounds = selected.map((object) => object.getBoundingRect());
+      const left = Math.min(...bounds.map((box) => box.left));
+      const top = Math.min(...bounds.map((box) => box.top));
+      const right = Math.max(...bounds.map((box) => box.left + box.width));
+      const bottom = Math.max(...bounds.map((box) => box.top + box.height));
+      const children: LayoutBox[] = selected.map((object, index) => ({
+        id: String(index), x: bounds[index].left - left, y: bounds[index].top - top,
+        width: bounds[index].width, height: bounds[index].height,
+      }));
+      const result = layoutBoxes(children, { width: right - left, height: bottom - top }, {
+        version: 1, direction, gap: 16, padding: 0, align: 'center', justify: 'start',
+      }, width);
+      result.boxes.forEach((box, index) => {
+        const dx = left + box.x - bounds[index].left;
+        const dy = top + box.y - bounds[index].top;
+        const local = sceneDeltaToParent({ x: dx, y: dy }, selected[index].group?.calcTransformMatrix());
+        selected[index].set({ left: (selected[index].left || 0) + local.x, top: (selected[index].top || 0) + local.y });
+        selected[index].setCoords();
+      });
+      canvas.discardActiveObject();
+      canvas.requestRenderAll();
+      setLayoutStatus(`${selected.length} objects arranged in a ${direction}.`);
+      window.dispatchEvent(new CustomEvent('canvas-local-change'));
+    } catch (error) {
+      const traceId = globalThis.crypto?.randomUUID?.() ?? `layout-${Date.now()}`;
+      const message = error instanceof Error ? error.message : 'Auto layout could not be applied.';
+      setLayoutStatus(`${message} Reference: ${traceId}`);
+      window.dispatchEvent(new CustomEvent('canvas-command-error', { detail: { message, traceId } }));
+    }
+  }, [canvas, width]);
 
   // Helper function to convert hex to RGB
   const hexToRgb = useCallback((hex: string) => {
@@ -820,19 +1071,27 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
   // Persistable canvas snapshot for save/reload
   const getCanvasData = useCallback(() => {
     if (!canvas || isCanvasDestroyed(canvas)) return null;
-    return canvas.toJSON() as Record<string, unknown>;
-  }, [canvas]);
+    return serializeCanvasDocument(canvas, initialData);
+  }, [canvas, initialData]);
 
   const loadCanvasData = useCallback((data: Record<string, unknown>) => {
     if (!canvas || isCanvasDestroyed(canvas) || !data) return Promise.resolve();
-    return canvas
-      .loadFromJSON(data)
+    isUndoingRef.current = true;
+    return canvas.loadFromJSON(migrateTextDocumentToV1(data))
       .then(() => {
-        if (!isCanvasDestroyed(canvas)) {
-          canvas.renderAll();
-        }
+        if (isCanvasDestroyed(canvas)) return;
+        canvas.renderAll();
+        const snapshot = serializeCanvasDocument(canvas, data);
+        commandBusRef.current?.reset(snapshot);
+        window.dispatchEvent(new CustomEvent('canvas-history-change', {
+          detail: { canUndo: false, canRedo: false, undoLabel: null, redoLabel: null },
+        }));
       })
-      .catch(console.error);
+      .catch((error) => {
+        window.dispatchEvent(new CustomEvent('canvas-command-error', { detail: { message: 'Could not load the requested canvas state.' } }));
+        throw error;
+      })
+      .finally(() => { isUndoingRef.current = false; });
   }, [canvas]);
 
   // Render AI-generated design onto the canvas
@@ -900,6 +1159,9 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
         renderAIDesign,
         applyObjectProperty,
         getSelectedObjects,
+        applyCritiqueFix,
+        applySemanticEdit,
+        applyDesignStyle,
       };
     }
 
@@ -910,11 +1172,26 @@ export const CanvasEditor: React.FC<CanvasEditorProps> = ({
         delete (window as unknown as { canvasEditor?: WindowCanvasAPI }).canvasEditor;
       }
     };
-  }, [canvas, addText, addRectangle, addCircle, addTriangle, addLine, addImage, deleteSelected, cloneSelected, bringToFront, sendToBack, groupSelected, ungroupSelected, zoomIn, zoomOut, zoomToFit, undo, redo, exportAsPNG, exportAsJPG, exportAsSVG, exportAsPDF, exportAsFigmaJSON, handleSave, getCanvasData, loadCanvasData, renderAIDesign, applyObjectProperty, getSelectedObjects]);
+  }, [canvas, addText, addRectangle, addCircle, addTriangle, addLine, addImage, deleteSelected, cloneSelected, bringToFront, sendToBack, groupSelected, ungroupSelected, zoomIn, zoomOut, zoomToFit, undo, redo, exportAsPNG, exportAsJPG, exportAsSVG, exportAsPDF, exportAsFigmaJSON, handleSave, getCanvasData, loadCanvasData, renderAIDesign, applyObjectProperty, getSelectedObjects, applyCritiqueFix, applySemanticEdit, applyDesignStyle]);
 
   return (
-    <div className="canvas-editor" ref={scaleOuterRef}>
-      <canvas ref={canvasRef} />
+    <div className="canvas-editor relative" ref={scaleOuterRef} style={{ touchAction: 'none' }}>
+      <canvas ref={canvasRef} tabIndex={0} role="application" aria-label="Design canvas" aria-describedby="design-canvas-keyboard-help" />
+      <p id="design-canvas-keyboard-help" className="sr-only">
+        Canvas editing area. Press T to add text, R to add a rectangle, or O to add a circle. Press Delete or Backspace to remove the selected object. Use Control or Command plus Z to undo, and Control or Command plus S to save. Use the Canvas tools toolbar and Properties panel for precise edits.
+      </p>
+      <details className="absolute left-2 top-2 z-20 w-64 max-h-[calc(100%-1rem)] overflow-auto rounded-md bg-background/95 p-2 shadow">
+        <summary className="cursor-pointer select-none px-1 py-1 text-sm font-medium focus-visible:outline focus-visible:outline-2">Components</summary>
+        <div className="mt-2 max-h-[70vh] overflow-auto">
+          <ComponentLibrary canvas={canvas} />
+        </div>
+      </details>
+      <div className="absolute right-2 top-2 z-20 flex gap-1 rounded-md bg-background/95 p-1 shadow" aria-label="Auto layout controls">
+        <button type="button" onClick={() => applyAutoLayout('row')} disabled={selectedObjectCount < 2} className="rounded border px-2 py-1 text-xs disabled:opacity-50" aria-label="Arrange selected objects in a row">Arrange row</button>
+        <button type="button" onClick={() => applyAutoLayout('column')} disabled={selectedObjectCount < 2} className="rounded border px-2 py-1 text-xs disabled:opacity-50" aria-label="Arrange selected objects in a column">Arrange column</button>
+      </div>
+      <span className="sr-only" role="status" aria-live="polite">{layoutStatus}</span>
+      <AlignmentGuides canvas={canvas} displayScale={displayScale} />
     </div>
   );
 };

@@ -1,0 +1,6 @@
+{
+  "layers": [
+    { "type": "text", "content": "Hello", "x": 10, "y": 10 }
+  ],
+  "background": "#fafafa"
+}

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { subscriptionsApi, couponsApi, Subscription, SubscriptionUsage, SubscriptionTier, Coupon } from '@/lib/subscription-api';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -25,22 +25,34 @@ export default function SubscriptionPage() {
   const [couponCode, setCouponCode] = useState('');
   const [validatingCoupon, setValidatingCoupon] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [billingPeriod, setBillingPeriod] = useState<'monthly' | 'yearly'>('monthly');
+  const [busyTier, setBusyTier] = useState<string | null>(null);
+  const operationKeyRef = useRef<{ action: string; key: string } | null>(null);
   const { toast } = useToast();
 
   // Load subscription data
   const loadSubscription = useCallback(async () => {
     try {
       setLoading(true);
-      const [subResponse, usageResponse, tiersResponse] = await Promise.all([
+      setLoadError(false);
+      const [subResult, usageResult, tiersResult] = await Promise.allSettled([
         subscriptionsApi.current(),
         subscriptionsApi.usage(),
         subscriptionsApi.tiers(),
       ]);
-      setSubscription(subResponse.data);
-      setUsage(usageResponse.data);
-      setTiers(tiersResponse.data);
+      if (subResult.status === 'fulfilled') setSubscription(subResult.value.data);
+      else if ((subResult.reason as { response?: { status?: number } })?.response?.status === 404) setSubscription(null);
+      else throw subResult.reason;
+      if (usageResult.status === 'fulfilled') setUsage(usageResult.value.data);
+      else if ((usageResult.reason as { response?: { status?: number } })?.response?.status === 404) setUsage(null);
+      else throw usageResult.reason;
+      if (tiersResult.status !== 'fulfilled') throw tiersResult.reason;
+      const tierData = tiersResult.value.data as SubscriptionTier[] | { results: SubscriptionTier[] };
+      setTiers(Array.isArray(tierData) ? tierData : tierData.results);
     } catch (error) {
       console.error(error);
+      setLoadError(true);
       toast({
         title: 'Error',
         description: 'Failed to load subscription data',
@@ -104,33 +116,55 @@ export default function SubscriptionPage() {
 
   // Subscribe to tier
   const handleSubscribe = async (tier: string) => {
+    setBusyTier(tier);
     try {
-      await subscriptionsApi.create({ tier, coupon_code: couponCode || undefined });
-      toast({
-        title: 'Success',
-        description: 'Subscription created successfully',
-      });
-      loadSubscription();
-      setCouponCode('');
+      if (tier === 'free') {
+        if (subscription?.stripe_subscription_id) {
+          await subscriptionsApi.cancel(false);
+          toast({ title: 'Cancellation scheduled', description: 'Your paid entitlements remain active through the end of this billing period.' });
+          await loadSubscription();
+        } else if (!subscription) {
+          await subscriptionsApi.create({ tier });
+          toast({ title: 'Free plan activated', description: 'Your free plan is ready.' });
+          await loadSubscription();
+        }
+        return;
+      }
+      const actionKey = `${subscription?.stripe_subscription_id ? 'update' : 'checkout'}:${tier}:${billingPeriod}`;
+      if (!operationKeyRef.current || operationKeyRef.current.action !== actionKey) {
+        operationKeyRef.current = {
+          action: actionKey,
+          key: globalThis.crypto?.randomUUID?.() ?? `billing-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        };
+      }
+      const idempotencyKey = operationKeyRef.current.key;
+      if (subscription?.stripe_subscription_id && subscription.status === 'active') {
+        await subscriptionsApi.update({ tier, billing_period: billingPeriod }, idempotencyKey);
+        toast({ title: 'Plan change requested', description: 'Stripe is processing the change. Entitlements update after provider confirmation.' });
+        await loadSubscription();
+      } else {
+        const response = await subscriptionsApi.createCheckoutSession({ tier, billing_period: billingPeriod }, idempotencyKey);
+        window.location.assign(response.data.url);
+      }
     } catch (error) {
       console.error(error);
       toast({
         title: 'Error',
-        description: 'Failed to create subscription',
+        description: 'Could not start or update the plan. Your current entitlements remain unchanged; retry or use the billing portal.',
         variant: 'destructive',
       });
+    } finally {
+      setBusyTier(null);
     }
   };
 
   // Cancel subscription
   const handleCancelSubscription = async () => {
+    setLoading(true);
     try {
       await subscriptionsApi.cancel();
-      toast({
-        title: 'Success',
-        description: 'Subscription cancelled',
-      });
-      loadSubscription();
+      toast({ title: 'Cancellation scheduled', description: 'Your paid entitlements remain active through the end of this billing period.' });
+      await loadSubscription();
     } catch (error) {
       console.error(error);
       toast({
@@ -138,18 +172,21 @@ export default function SubscriptionPage() {
         description: 'Failed to cancel subscription',
         variant: 'destructive',
       });
+    } finally {
+      setLoading(false);
     }
   };
 
   // Resume subscription
   const handleResumeSubscription = async () => {
+    setLoading(true);
     try {
       await subscriptionsApi.resume();
       toast({
         title: 'Success',
         description: 'Subscription resumed',
       });
-      loadSubscription();
+      await loadSubscription();
     } catch (error) {
       console.error(error);
       toast({
@@ -157,6 +194,20 @@ export default function SubscriptionPage() {
         description: 'Failed to resume subscription',
         variant: 'destructive',
       });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleBillingPortal = async () => {
+    setLoading(true);
+    try {
+      const response = await subscriptionsApi.billingPortal();
+      window.location.assign(response.data.url);
+    } catch {
+      toast({ title: 'Billing portal unavailable', description: 'Try again in a moment. Your current plan remains unchanged.', variant: 'destructive' });
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -174,6 +225,12 @@ export default function SubscriptionPage() {
       </div>
 
       <Tabs defaultValue="current" className="w-full">
+        {loadError && (
+          <div role="alert" className="my-4 flex items-center justify-between rounded-md border border-destructive p-3 text-sm">
+            <span>Subscription data could not be loaded. Your current plan is unchanged.</span>
+            <Button variant="outline" onClick={() => void loadSubscription()}>Retry loading billing</Button>
+          </div>
+        )}
         <TabsList className="grid w-full grid-cols-3">
           <TabsTrigger value="current">
             <CreditCard className="w-4 h-4 mr-2" />
@@ -193,7 +250,7 @@ export default function SubscriptionPage() {
           {loading ? (
             <Card>
               <CardContent className="pt-6">
-                <p>Loading subscription...</p>
+                <p role="status">Loading subscription...</p>
               </CardContent>
             </Card>
           ) : subscription ? (
@@ -202,20 +259,21 @@ export default function SubscriptionPage() {
                 <CardHeader>
                   <div className="flex items-center justify-between">
                     <div>
-                      <CardTitle className="capitalize">{subscription.tier} Plan</CardTitle>
-                      <CardDescription>
+                      <CardTitle className="capitalize">{subscription.tier_name || subscription.tier_slug} Plan</CardTitle>
+                      <div className="text-sm text-muted-foreground">
                         Status: <Badge variant={subscription.status === 'active' ? 'default' : 'secondary'}>
                           {subscription.status}
                         </Badge>
-                      </CardDescription>
+                      </div>
                     </div>
                     {subscription.cancel_at_period_end ? (
-                      <Button onClick={handleResumeSubscription}>Resume</Button>
+                      <Button disabled={loading} onClick={handleResumeSubscription}>Resume</Button>
                     ) : (
-                      <Button variant="destructive" onClick={handleCancelSubscription}>
+                      <Button disabled={loading} variant="destructive" onClick={handleCancelSubscription}>
                         Cancel Subscription
                       </Button>
                     )}
+                    {subscription.stripe_subscription_id && <Button disabled={loading} variant="outline" onClick={handleBillingPortal}>Billing portal</Button>}
                   </div>
                 </CardHeader>
                 <CardContent>
@@ -223,8 +281,8 @@ export default function SubscriptionPage() {
                     <div className="flex justify-between text-sm">
                       <span>Current Period:</span>
                       <span>
-                        {new Date(subscription.current_period_start).toLocaleDateString()} -{' '}
-                        {new Date(subscription.current_period_end).toLocaleDateString()}
+                        {subscription.current_period_start ? new Date(subscription.current_period_start).toLocaleDateString() : '—'} -{' '}
+                        {subscription.current_period_end ? new Date(subscription.current_period_end).toLocaleDateString() : '—'}
                       </span>
                     </div>
                     {subscription.cancel_at_period_end && (
@@ -287,32 +345,37 @@ export default function SubscriptionPage() {
         </TabsContent>
 
         <TabsContent value="plans" className="space-y-4">
+          <label className="block max-w-xs text-sm font-medium">Billing period
+            <select aria-label="Billing period" value={billingPeriod} onChange={(event) => setBillingPeriod(event.target.value as 'monthly' | 'yearly')} className="mt-1 block w-full rounded-md border bg-background p-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2">
+              <option value="monthly">Monthly</option><option value="yearly">Yearly</option>
+            </select>
+          </label>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {tiers.map((tier) => (
-              <Card key={tier.name} className={tier.name === 'pro' ? 'border-primary' : ''}>
+              <Card key={tier.id} className={tier.is_featured ? 'border-primary' : ''}>
                 <CardHeader>
                   <CardTitle className="capitalize">{tier.name}</CardTitle>
                   <CardDescription>
-                    <span className="text-3xl font-bold">${tier.price}</span> / month
+                    <span className="text-3xl font-bold">${billingPeriod === 'yearly' ? tier.price_yearly : tier.price_monthly}</span> / {billingPeriod === 'yearly' ? 'year' : 'month'}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="space-y-2">
                     <div className="flex items-center gap-2">
                       <Check className="w-4 h-4 text-green-500" />
-                      <span className="text-sm">{tier.projects_limit === -1 ? 'Unlimited' : tier.projects_limit} projects</span>
+                      <span className="text-sm">{tier.max_projects === -1 ? 'Unlimited' : tier.max_projects} projects</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <Check className="w-4 h-4 text-green-500" />
-                      <span className="text-sm">{tier.storage_limit === -1 ? 'Unlimited' : `${tier.storage_limit} MB`} storage</span>
+                      <span className="text-sm">{tier.max_storage_mb === -1 ? 'Unlimited' : `${tier.max_storage_mb} MB`} storage</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <Check className="w-4 h-4 text-green-500" />
-                      <span className="text-sm">{tier.ai_requests_limit === -1 ? 'Unlimited' : tier.ai_requests_limit} AI requests</span>
+                      <span className="text-sm">{tier.max_ai_requests_per_month === -1 ? 'Unlimited' : tier.max_ai_requests_per_month} AI requests</span>
                     </div>
                     <div className="flex items-center gap-2">
                       <Check className="w-4 h-4 text-green-500" />
-                      <span className="text-sm">{tier.team_members_limit === -1 ? 'Unlimited' : tier.team_members_limit} team members</span>
+                      <span className="text-sm">{tier.max_collaborators_per_project === -1 ? 'Unlimited' : tier.max_collaborators_per_project} collaborators per project</span>
                     </div>
                   </div>
 
@@ -327,10 +390,10 @@ export default function SubscriptionPage() {
 
                   <Button 
                     className="w-full"
-                    disabled={subscription?.tier === tier.name}
-                    onClick={() => handleSubscribe(tier.name)}
+                    disabled={loading || busyTier !== null || subscription?.tier_slug === tier.slug || (subscription?.cancel_at_period_end && tier.slug !== 'free')}
+                    onClick={() => handleSubscribe(tier.slug)}
                   >
-                    {subscription?.tier === tier.name ? 'Current Plan' : 'Subscribe'}
+                    {busyTier === tier.slug ? 'Working…' : subscription?.tier_slug === tier.slug ? 'Current Plan' : subscription?.stripe_subscription_id && tier.slug !== 'free' ? 'Change plan' : tier.slug === 'free' ? 'Choose Free' : 'Continue to checkout'}
                   </Button>
                 </CardContent>
               </Card>

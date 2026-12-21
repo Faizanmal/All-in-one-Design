@@ -35,6 +35,7 @@ export interface ExportJob {
   file_size: number;
   duration: number | null;
   error_message: string;
+  error_details?: { code?: string; trace_id?: string; retryable?: boolean; attempt?: number };
   created_at: string;
   file_url?: string;
   project_count?: number;
@@ -43,16 +44,23 @@ export interface ExportJob {
 
 class ExportAPI {
   // Single exports
-  async exportToSVG(projectId: number) {
+  async exportToSVG(projectId: number, signal?: AbortSignal) {
     const response = await api.post(`/v1/projects/${projectId}/export_svg/`, {}, {
-      responseType: 'blob'
+      responseType: 'blob', signal
     });
     return response.data;
   }
 
-  async exportToPDF(projectId: number) {
+  async exportToPDF(projectId: number, signal?: AbortSignal) {
     const response = await api.post(`/v1/projects/${projectId}/export_pdf/`, {}, {
-      responseType: 'blob'
+      responseType: 'blob', signal
+    });
+    return response.data;
+  }
+
+  async exportToPNG(projectId: number, scale = 1, signal?: AbortSignal) {
+    const response = await api.post(`/v1/projects/${projectId}/export_png/`, { scale }, {
+      responseType: 'blob', signal
     });
     return response.data;
   }
@@ -65,13 +73,13 @@ class ExportAPI {
   }
 
   // Export Templates
-  async getTemplates() {
-    const response = await api.get('/v1/projects/export-templates/');
+  async getTemplates(signal?: AbortSignal) {
+    const response = await api.get('/v1/projects/export-templates/', { signal });
     return response.data;
   }
 
-  async createTemplate(data: Partial<ExportTemplate>) {
-    const response = await api.post('/v1/projects/export-templates/', data);
+  async createTemplate(data: Partial<ExportTemplate>, signal?: AbortSignal) {
+    const response = await api.post('/v1/projects/export-templates/', data, { signal });
     return response.data;
   }
 
@@ -84,11 +92,12 @@ class ExportAPI {
     await api.delete(`/v1/projects/export-templates/${id}/`);
   }
 
-  async useTemplate(templateId: number, projectId: number) {
+  async useTemplate(templateId: number, projectId: number, signal?: AbortSignal) {
     const response = await api.post(`/v1/projects/export-templates/${templateId}/use_template/`, {
       project_id: projectId
     }, {
-      responseType: 'blob'
+      responseType: 'blob',
+      signal,
     });
     return response.data;
   }
@@ -122,6 +131,11 @@ class ExportAPI {
     return response.data;
   }
 
+  async retryExportJob(jobId: number) {
+    const response = await api.post(`/v1/projects/export-jobs/${jobId}/retry/`);
+    return response.data as ExportJob;
+  }
+
   async downloadExportJob(jobId: number) {
     const response = await api.get(`/v1/projects/export-jobs/${jobId}/download/`, {
       responseType: 'blob'
@@ -138,7 +152,7 @@ class ExportAPI {
     document.body.appendChild(link);
     link.click();
     link.remove();
-    window.URL.revokeObjectURL(url);
+    window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
   }
 }
 

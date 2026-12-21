@@ -57,18 +57,18 @@ const COMPONENT_CATEGORIES = [
 ];
 
 const DEFAULT_COLORS: DesignToken[] = [
-  { id: '1', name: 'primary-50', category: 'colors', value: '#eef2ff', description: 'Lightest primary' },
-  { id: '2', name: 'primary-100', category: 'colors', value: '#e0e7ff', description: 'Very light primary' },
-  { id: '3', name: 'primary-500', category: 'colors', value: '#6366f1', description: 'Main primary color' },
-  { id: '4', name: 'primary-600', category: 'colors', value: '#4f46e5', description: 'Primary hover' },
-  { id: '5', name: 'primary-900', category: 'colors', value: '#312e81', description: 'Darkest primary' },
+  { id: '1', name: 'primary-50', category: 'colors', value: '#eef4ff', description: 'Lightest primary' },
+  { id: '2', name: 'primary-100', category: 'colors', value: '#d9e6ff', description: 'Very light primary' },
+  { id: '3', name: 'primary-500', category: 'colors', value: '#2b6cee', description: 'Main primary color' },
+  { id: '4', name: 'primary-600', category: 'colors', value: '#1d4ed8', description: 'Primary hover' },
+  { id: '5', name: 'primary-900', category: 'colors', value: '#173b7a', description: 'Darkest primary' },
   { id: '6', name: 'gray-50', category: 'colors', value: '#f9fafb', description: 'Background light' },
-  { id: '7', name: 'gray-100', category: 'colors', value: '#f3f4f6', description: 'Background' },
-  { id: '8', name: 'gray-500', category: 'colors', value: '#6b7280', description: 'Text muted' },
-  { id: '9', name: 'gray-900', category: 'colors', value: '#111827', description: 'Text primary' },
-  { id: '10', name: 'success', category: 'colors', value: '#10b981', description: 'Success state' },
-  { id: '11', name: 'warning', category: 'colors', value: '#f59e0b', description: 'Warning state' },
-  { id: '12', name: 'error', category: 'colors', value: '#ef4444', description: 'Error state' },
+  { id: '7', name: 'gray-100', category: 'colors', value: '#f6f6f8', description: 'Muted surface' },
+  { id: '8', name: 'gray-500', category: 'colors', value: '#52525b', description: 'Text muted' },
+  { id: '9', name: 'gray-900', category: 'colors', value: '#171717', description: 'Text primary' },
+  { id: '10', name: 'success', category: 'colors', value: '#047857', description: 'Success state' },
+  { id: '11', name: 'warning', category: 'colors', value: '#92400e', description: 'Warning state' },
+  { id: '12', name: 'error', category: 'colors', value: '#b42318', description: 'Error state' },
 ];
 
 const DEFAULT_SPACING: DesignToken[] = [

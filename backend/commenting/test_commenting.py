@@ -5,7 +5,7 @@ import pytest
 from rest_framework import status
 from commenting.models import (
     CommentThread, Comment, Mention, Reaction,
-    ReviewSession, Reviewer, CommentTemplate
+    ReviewSession, Reviewer, CommentTemplate, CommentNotification
 )
 from projects.models import Project
 
@@ -38,6 +38,29 @@ def comment(thread, user):
 @pytest.mark.unit
 class TestCommentThread:
     """Tests for CommentThread model."""
+
+    def test_anchor_state_acknowledges_deleted_nodes_and_follows_nested_nodes(self, user):
+        from commenting.serializers import CommentThreadSerializer
+
+        project = Project.objects.create(
+            user=user,
+            name='Anchor state test',
+            project_type='graphic',
+            design_data={'objects': [{'id': 'group', 'children': [{'id': 'node-a'}]}]},
+        )
+        live = CommentThread.objects.create(project=project, created_by=user, element_id='node-a')
+        deleted = CommentThread.objects.create(project=project, created_by=user, element_id='node-gone')
+        assert CommentThreadSerializer(live).data['anchor_state'] == 'attached'
+        assert CommentThreadSerializer(deleted).data['anchor_state'] == 'node_deleted'
+        assert CommentThreadSerializer(live).data['anchor_position'] == {'x': 0.0, 'y': 0.0}
+
+        project.design_data = {'objects': [{'id': 'node-a', 'left': 300, 'top': 120, 'width': 40, 'height': 20}]}
+        project.save(update_fields=['design_data'])
+        assert CommentThreadSerializer(live).data['anchor_position'] == {'x': 320.0, 'y': 130.0}
+
+        project.design_data = {'objects': []}
+        project.save(update_fields=['design_data'])
+        assert CommentThreadSerializer(live).data['anchor_state'] == 'node_deleted'
 
     def test_create_thread(self, thread):
         assert thread.status == 'open'
@@ -122,7 +145,9 @@ class TestMention:
             comment=comment, user=user2,
             start_index=0, end_index=5,
         )
-        assert mention.notified is False
+        mention.refresh_from_db()
+        assert mention.notified is True
+        assert CommentNotification.objects.filter(user=user2, comment=comment, notification_type='mention').exists()
         assert mention.read is False
 
 
@@ -220,7 +245,8 @@ class TestCommentViewSet:
         response = auth_client.post(
             f'/api/v1/comments/comments/{comment.id}/react/', payload
         )
-        assert response.status_code in [200, 201]
+        assert response.status_code == status.HTTP_200_OK
+        assert response.data == {'added': True}
 
 
 @pytest.mark.api
@@ -237,11 +263,19 @@ class TestCreateCommentView:
         response = auth_client.post(
             '/api/v1/comments/create/', payload, format='json'
         )
-        assert response.status_code in [200, 201]
+        assert response.status_code == 201
+        assert response.data['comment']['content'] == 'New comment'
 
     def test_create_comment_unauthenticated(self, api_client, db):
         response = api_client.post('/api/v1/comments/create/', {})
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
+
+    def test_create_thread_requires_project(self, auth_client):
+        response = auth_client.post(
+            '/api/v1/comments/create/', {'content': 'Missing project'}, format='json'
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert 'project_id' in response.data
 
 
 @pytest.mark.api

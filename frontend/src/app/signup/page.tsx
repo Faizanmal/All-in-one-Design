@@ -11,7 +11,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Palette, Loader2, Mail, Shield } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
 import { useAuth } from '@/lib/auth-context';
-import { setAccessToken } from '@/lib/auth-token';
+import { storeRegistrationSession } from '@/lib/registration-session';
 
 // Social login icons
 const GoogleIcon = () => (
@@ -161,28 +161,27 @@ export default function SignupPage() {
     try {
       setLoading(true);
       const response = await authAPI.register(username, email, password);
-      
-      // Store token in localStorage (canonical + legacy keys)
-      if (response.access || response.token) {
-        setAccessToken(response.access || response.token);
-      }
-      if (response.refresh) {
-        localStorage.setItem('refresh_token', response.refresh);
-      }
-      
+      const sessionReady = storeRegistrationSession(response);
       toast({
         title: 'Success',
-        description: 'Account created successfully',
+        description: sessionReady
+          ? 'Account created successfully'
+          : 'Your account was created. Sign in to continue.',
       });
-
-      router.push('/dashboard');
+      if (sessionReady) {
+        // Reinitialize AuthProvider from the saved session before entering a protected page.
+        window.location.assign('/dashboard');
+      } else {
+        router.push('/login');
+      }
     } catch (error) {
-      const err = error as { response?: { data?: { error?: string; detail?: string } } };
-      const errorMessage = err.response?.data?.error || err.response?.data?.detail || 'Failed to create account';
+      const err = error as { response?: { data?: { error?: string; detail?: string; trace_id?: string } } };
+      const message = err.response?.data?.error || err.response?.data?.detail || 'Failed to create account';
+      const traceId = err.response?.data?.trace_id;
       
       toast({
         title: 'Signup Failed',
-        description: errorMessage,
+        description: `${message}${traceId ? ` Reference ID: ${traceId}` : ''}`,
         variant: 'destructive',
       });
     } finally {
@@ -375,7 +374,7 @@ export default function SignupPage() {
             {/* Security Notice */}
             <div className="flex items-center justify-center gap-2 text-xs text-gray-400 mt-4">
               <Shield className="h-4 w-4" />
-              <span>Your data is protected with enterprise-grade encryption</span>
+              <span>Use a unique password to protect your account</span>
             </div>
           </CardFooter>
         </form>

@@ -2,8 +2,9 @@
 
  
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import Image from 'next/image';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useQuery, useMutation } from '@tanstack/react-query';
 import apiClient from '@/lib/api';
+import { getErrorTraceId } from '@/lib/api-error';
 import { toast } from 'sonner';
 import { MainHeader } from '@/components/layout/MainHeader';
 
@@ -44,7 +46,11 @@ interface Template {
   is_editors_choice: boolean;
   canvas_width: number;
   canvas_height: number;
-  creator: { username: string } | null;
+  creator: number | null;
+  creator_name: string;
+  is_purchased: boolean;
+  license_type: 'standard' | 'personal' | 'commercial' | 'extended';
+  commercial_use: boolean;
 }
 
 // Color palettes for template card backgrounds
@@ -65,7 +71,22 @@ export default function TemplatesPage() {
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [sortBy, setSortBy] = useState<string>('popular');
   const [previewTemplate, setPreviewTemplate] = useState<Template | null>(null);
+  const [templateUseError, setTemplateUseError] = useState('');
+  const [failedTemplateId, setFailedTemplateId] = useState<number | null>(null);
+  const [templateUseTraceId, setTemplateUseTraceId] = useState<string>();
   const router = useRouter();
+  const copyRequestKeys = useRef(new Map<number, string>());
+
+  const getCopyRequestKey = (templateId: number) => {
+    let key = copyRequestKeys.current.get(templateId);
+    if (!key) {
+      key = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+        ? crypto.randomUUID()
+        : `template-use-${templateId}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      copyRequestKeys.current.set(templateId, key);
+    }
+    return key;
+  };
 
   // Fetch templates from marketplace API
   const { data: templatesData, isLoading, error, refetch } = useQuery({
@@ -77,7 +98,9 @@ export default function TemplatesPage() {
         else if (sortBy === 'newest') params.ordering = '-created_at';
         else if (sortBy === 'rating') params.ordering = '-average_rating';
         const response = await apiClient.get('/v1/marketplace/templates/', { params });
-        return response.data?.results || response.data || [];
+        const results = response.data?.results ?? response.data ?? [];
+        if (!Array.isArray(results)) throw new Error('Marketplace returned an invalid template list. Retry or use the built-in starter.');
+        return results;
 
     },
     staleTime: 1000 * 60 * 5,
@@ -103,20 +126,44 @@ export default function TemplatesPage() {
   // Use template
   const useTemplateMutation = useMutation({
     mutationFn: async (templateId: number) => {
-      const response = await apiClient.post(`/v1/marketplace/templates/${templateId}/use/`);
+      const template = templates.find(item => item.id === templateId);
+      if (!template) throw new Error('Template is no longer available. Refresh and retry.');
+      const response = await apiClient.post(
+        `/v1/marketplace/templates/${template.slug}/use/`,
+        undefined,
+        { headers: { 'Idempotency-Key': getCopyRequestKey(template.id) } },
+      );
       return response.data;
     },
-    onSuccess: (data) => {
+    onSuccess: (data, templateId) => {
+      setTemplateUseError('');
+      setFailedTemplateId(null);
+      setTemplateUseTraceId(undefined);
+      copyRequestKeys.current.delete(templateId);
       toast.success('Project created from template!');
       router.push(`/editor?project=${data.project_id || data.id}`);
     },
-    onError: () => {
+    onError: (error: unknown, templateId: number) => {
+      const status = (error as { response?: { status?: number } })?.response?.status;
+      setFailedTemplateId(templateId);
+      setTemplateUseTraceId(getErrorTraceId(error));
+      setTemplateUseError(status === 403
+        ? 'You do not have permission to copy this template. Check access or try the built-in starter.'
+        : 'Could not create an editable copy. Check your connection and retry, or use the built-in starter.');
       toast.error('Failed to create project from template');
     },
   });
 
   const handleUseTemplate = (template: Template) => {
+    setTemplateUseError('');
     useTemplateMutation.mutate(template.id);
+  };
+
+  const retryTemplateUse = () => {
+    setTemplateUseTraceId(undefined);
+    const failedTemplate = templates.find((template) => template.id === failedTemplateId);
+    if (failedTemplate) handleUseTemplate(failedTemplate);
+    else void refetch();
   };
 
   const getCategoryIcon = (slug: string | undefined) => {
@@ -137,7 +184,16 @@ export default function TemplatesPage() {
     <div className="min-h-screen bg-background">
       <MainHeader />
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {error && <div role="alert" className="mb-4 rounded-lg border p-4"><p>Unable to load templates. Please try again.</p><Button variant="outline" onClick={() => void refetch()}>Retry</Button></div>}
+        <section aria-label="First design starter" className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-primary/20 bg-primary/5 p-5">
+          <div>
+            <h2 className="font-semibold">New here? Start with an editable design</h2>
+            <p className="text-sm text-muted-foreground">The built-in starter works without marketplace access or an AI key.</p>
+          </div>
+          <Button asChild><Link href="/editor?starter=first-edit">Open the starter</Link></Button>
+        </section>
+        {error && <div role="alert" className="mb-4 rounded-lg border p-4"><p>Unable to load marketplace templates.</p>{getErrorTraceId(error) && <p className="mt-1 text-xs">Trace ID: <code>{getErrorTraceId(error)}</code></p>}<Button variant="outline" onClick={() => void refetch()}>Retry loading templates</Button><p className="mt-2 text-sm">You can still use the built-in starter above.</p></div>}
+        {templateUseError && <div role="alert" className="mb-4 rounded-lg border border-destructive p-4"><p>{templateUseError}</p>{templateUseTraceId && <p className="mt-1 text-xs">Trace ID: <code>{templateUseTraceId}</code></p>}<div className="mt-3 flex gap-2"><Button variant="outline" onClick={retryTemplateUse} disabled={useTemplateMutation.isPending}>Retry template copy</Button><Button variant="link" asChild><Link href="/editor?starter=first-edit">Use the built-in starter</Link></Button></div></div>}
+        {useTemplateMutation.isPending && <p role="status" aria-live="polite" className="mb-4">Creating an editable project copy…</p>}
         {/* Hero */}
         <div className="mb-8 text-center">
           <h1 className="text-4xl font-bold mb-3">
@@ -204,7 +260,7 @@ export default function TemplatesPage() {
         </div>
 
         {/* Results count */}
-        <div className="mb-4 text-sm text-muted-foreground">
+        <div role="status" aria-live="polite" className="mb-4 text-sm text-muted-foreground">
           {isLoading ? 'Loading...' : `${filteredTemplates.length} templates found`}
         </div>
 
@@ -231,8 +287,8 @@ export default function TemplatesPage() {
           <Card>
             <CardContent className="text-center py-16">
               <Search className="h-16 w-16 text-muted-foreground mx-auto mb-4" />
-              <p className="text-lg font-medium">No templates found</p>
-              <p className="text-muted-foreground mt-1">Try different keywords or browse all categories</p>
+              <p role="status" className="text-lg font-medium">No marketplace templates found</p>
+              <p className="text-muted-foreground mt-1">Try different keywords or start with the built-in editable starter above.</p>
               <Button variant="outline" className="mt-4" onClick={() => { setSearchQuery(''); setSelectedCategory('all'); }}>
                 Clear filters
               </Button>
@@ -266,10 +322,11 @@ export default function TemplatesPage() {
                     )}
 
                     {/* Overlay actions */}
-                    <div className="absolute inset-0 bg-black/0 group-hover:bg-black/30 transition-colors flex items-center justify-center gap-3">
+                    <div className="absolute inset-0 bg-black/0 group-hover:bg-black/30 group-focus-within:bg-black/30 transition-colors flex items-center justify-center gap-3">
                       <Button
                         size="sm"
-                        className="opacity-0 group-hover:opacity-100 transition-opacity"
+                        className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"
+                        aria-label={`Preview ${template.title}`}
                         onClick={(e) => { e.stopPropagation(); setPreviewTemplate(template); }}
                       >
                         <Eye className="w-4 h-4 mr-1" /> Preview
@@ -277,10 +334,13 @@ export default function TemplatesPage() {
                       <Button
                         size="sm"
                         variant="secondary"
-                        className="opacity-0 group-hover:opacity-100 transition-opacity"
+                        className="opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"
+                        aria-label={`Use ${template.title}`}
+                        disabled={useTemplateMutation.isPending || (template.pricing_type !== 'free' && !template.is_purchased)}
                         onClick={(e) => { e.stopPropagation(); handleUseTemplate(template); }}
                       >
-                        <ArrowRight className="w-4 h-4 mr-1" /> Use
+                        <ArrowRight className="w-4 h-4 mr-1" />
+                        {template.pricing_type !== 'free' && !template.is_purchased ? 'Checkout unavailable' : 'Use'}
                       </Button>
                     </div>
 
@@ -342,7 +402,7 @@ export default function TemplatesPage() {
                         </span>
                       )}
                       <span className="ml-auto">
-                        by {template.creator?.username || 'AI Design Tool'}
+                        by {template.creator_name || 'Former creator'}
                       </span>
                     </div>
                   </div>
@@ -407,6 +467,13 @@ export default function TemplatesPage() {
                 <span className="text-muted-foreground">Rating:</span>{' '}
                 {parseFloat(previewTemplate.average_rating).toFixed(1)} ({previewTemplate.rating_count} reviews)
               </div>
+              <div className="col-span-2" aria-label="Template license">
+                <span className="text-muted-foreground">License:</span>{' '}
+                {previewTemplate.license_type === 'standard'
+                  ? 'Legacy terms; verify rights before commercial use'
+                  : `${previewTemplate.license_type} use`}
+                {previewTemplate.license_type !== 'standard' && ` · Commercial use ${previewTemplate.commercial_use ? 'allowed' : 'not included'}`}
+              </div>
             </div>
 
             <div className="flex flex-wrap gap-1">
@@ -421,15 +488,19 @@ export default function TemplatesPage() {
               </Button>
               <Button
                 onClick={() => handleUseTemplate(previewTemplate)}
-                disabled={useTemplateMutation.isPending}
+                disabled={useTemplateMutation.isPending || (previewTemplate.pricing_type !== 'free' && !previewTemplate.is_purchased)}
               >
                 {useTemplateMutation.isPending ? (
                   <><Loader2 className="w-4 h-4 mr-2 animate-spin" /> Creating...</>
                 ) : (
-                  <><ArrowRight className="w-4 h-4 mr-2" /> Use This Template</>
+                  <><ArrowRight className="w-4 h-4 mr-2" />
+                    {previewTemplate.pricing_type !== 'free' && !previewTemplate.is_purchased ? 'Checkout unavailable' : 'Use This Template'}</>
                 )}
               </Button>
             </DialogFooter>
+            {previewTemplate.pricing_type !== 'free' && !previewTemplate.is_purchased && (
+              <p role="status" className="text-sm text-muted-foreground">Paid checkout is not configured yet. This template cannot be purchased or copied.</p>
+            )}
           </DialogContent>
         )}
       </Dialog>

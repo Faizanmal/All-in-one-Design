@@ -4,7 +4,7 @@
  */
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Dialog,
   DialogContent,
@@ -18,6 +18,8 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Download, FileImage, FileText, Package } from 'lucide-react';
 import { projectsAPI } from '@/lib/design-api';
+import { auditBrandDocument, compileBrandPolicy, type BrandViolation } from '@/lib/brand-policy';
+import { BrandViolationPanel } from '@/components/brand-kit/BrandViolationPanel';
 
 interface ExportModalProps {
   open: boolean;
@@ -34,8 +36,51 @@ export function ExportModal({ open, onOpenChange, projectId }: ExportModalProps)
   });
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [preflightLoading, setPreflightLoading] = useState(false);
+  const [preflightError, setPreflightError] = useState('');
+  const [brandPolicyError, setBrandPolicyError] = useState('');
+  const [brandPolicyApprovalRequired, setBrandPolicyApprovalRequired] = useState(false);
+  const [brandFindings, setBrandFindings] = useState<BrandViolation[]>([]);
+  const [reviewConfirmed, setReviewConfirmed] = useState(false);
+  const [preflightAttempt, setPreflightAttempt] = useState(0);
+
+  useEffect(() => {
+    if (!open || !projectId) return;
+    const controller = new AbortController();
+    let active = true;
+    setPreflightLoading(true);
+    setPreflightError('');
+    setBrandPolicyError('');
+    setBrandFindings([]);
+    setReviewConfirmed(false);
+    projectsAPI.get(projectId, controller.signal).then(project => {
+      if (!active) return;
+      const policy = compileBrandPolicy(project.design_data);
+      setBrandPolicyError(policy?.errors.join(' ') || '');
+      setBrandPolicyApprovalRequired(policy?.requireApproval === true);
+      setBrandFindings(auditBrandDocument(project.design_data, policy));
+    }).catch((cause: unknown) => {
+      if (!active || controller.signal.aborted) return;
+      const trace = (cause as { response?: { data?: { trace_id?: string } } })?.response?.data?.trace_id;
+      setPreflightError(`Could not verify this project's brand rules. Retry preflight before exporting.${trace ? ` Reference: ${trace}` : ''}`);
+    }).finally(() => { if (active) setPreflightLoading(false); });
+    return () => { active = false; controller.abort(); };
+  }, [open, projectId, preflightAttempt]);
 
   const handleExport = async () => {
+    if (preflightLoading || preflightError) return;
+    if (brandPolicyError) {
+      setError(`Export blocked: ${brandPolicyError}`);
+      return;
+    }
+    if (brandFindings.length > 0 && brandPolicyApprovalRequired) {
+      setError('Export is blocked because this brand policy requires approval. Ask a brand administrator to review the project.');
+      return;
+    }
+    if (brandFindings.length > 0 && !reviewConfirmed) {
+      setError(null);
+      return;
+    }
     setExporting(true);
     setError(null);
 
@@ -100,6 +145,13 @@ export function ExportModal({ open, onOpenChange, projectId }: ExportModalProps)
             Download your canvas as an image or document.
           </DialogDescription>
         </DialogHeader>
+
+        {preflightLoading && <p role="status" aria-live="polite">Checking this project&apos;s saved brand policy…</p>}
+        {preflightError && <div role="alert" className="rounded border border-destructive p-3 text-sm">{preflightError}<Button type="button" variant="outline" className="ml-2" onClick={() => setPreflightAttempt(value => value + 1)}>Retry preflight</Button></div>}
+        {brandFindings.length > 0 && <div className="space-y-3"><BrandViolationPanel findings={brandFindings} title="Export preflight found brand violations" />
+          {brandPolicyApprovalRequired ? <p role="status" className="text-sm">This policy requires approval. Export remains blocked until an authorized brand reviewer approves the project.</p> : <label className="flex items-start gap-2 rounded border p-3 text-sm"><input type="checkbox" checked={reviewConfirmed} onChange={event => setReviewConfirmed(event.target.checked)} /><span>I reviewed these exact nodes and want to continue with this export.</span></label>}
+        </div>}
+        {brandPolicyError && <p role="alert" className="rounded border border-destructive p-3 text-sm">Brand policy could not be compiled: {brandPolicyError} Export is blocked until the catalog is corrected.</p>}
 
         <div className="space-y-4 py-2">
           <div className="space-y-2">
@@ -181,9 +233,9 @@ export function ExportModal({ open, onOpenChange, projectId }: ExportModalProps)
 
           {error && <p className="text-sm text-destructive">{error}</p>}
 
-          <Button className="w-full gap-2" onClick={handleExport} disabled={exporting}>
+          <Button className="w-full gap-2" onClick={handleExport} disabled={exporting || preflightLoading || Boolean(preflightError)}>
             <Download className="h-4 w-4" />
-            {exporting ? 'Exporting…' : `Export ${format.toUpperCase()}`}
+            {preflightLoading ? 'Checking brand rules…' : exporting ? 'Exporting…' : brandFindings.length > 0 && !reviewConfirmed && !brandPolicyApprovalRequired ? 'Review violations before export' : `Export ${format.toUpperCase()}`}
           </Button>
         </div>
       </DialogContent>

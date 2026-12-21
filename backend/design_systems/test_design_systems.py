@@ -206,6 +206,16 @@ class TestDesignSystemAPI:
         )
         assert response.status_code == status.HTTP_200_OK
 
+    def test_other_account_cannot_read_or_mutate_brand_system(self, auth_client2, design_system):
+        detail_url = f'/api/v1/design-systems/systems/{design_system.id}/'
+        read = auth_client2.get(detail_url)
+        update = auth_client2.patch(detail_url, {'name': 'Stolen Brand'})
+
+        assert read.status_code == status.HTTP_404_NOT_FOUND
+        assert update.status_code == status.HTTP_404_NOT_FOUND
+        design_system.refresh_from_db()
+        assert design_system.name == 'My Design System'
+
     def test_update_system(self, auth_client, design_system):
         payload = {'name': 'Updated System'}
         response = auth_client.patch(

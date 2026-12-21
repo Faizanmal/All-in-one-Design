@@ -1,32 +1,16 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono, Inter } from "next/font/google";
 import "./globals.css";
 import { Providers } from "@/components/providers";
 import { ThemeScript } from "@/components/theme-provider";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
-  subsets: ["latin"],
-});
-
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
-  subsets: ["latin"],
-});
-
-const inter = Inter({
-  variable: "--font-inter",
-  subsets: ["latin"],
-});
-
 export const metadata: Metadata = {
   title: {
-    default: "AI Design Tool - Create Stunning Designs with AI",
-    template: "%s | AI Design Tool",
+    default: "Design Editor — Create, Edit, Export",
+    template: "%s | Design Editor",
   },
-  description: "Professional AI-powered design platform combining Canva-style graphic design, Figma-style UI/UX tools, and intelligent logo generation. Create beautiful designs in minutes.",
+  description: "Create and edit graphics and UI mockups on a structured canvas. Save projects, reopen them for editing, and export SVG, PNG, or PDF. AI generation is optional and depends on provider availability.",
   metadataBase: new URL("https://aidesigntool.com"),
-  keywords: ["AI design", "graphic design", "UI/UX design", "logo maker", "design tool", "Canva alternative", "Figma alternative"],
+  keywords: ["design editor", "graphic design", "UI mockup", "editable canvas", "SVG export"],
   authors: [{ name: "AI Design Tool" }],
   creator: "AI Design Tool",
   openGraph: {
@@ -34,8 +18,8 @@ export const metadata: Metadata = {
     locale: "en_US",
     url: "https://aidesigntool.com",
     siteName: "AI Design Tool",
-    title: "AI Design Tool - Create Stunning Designs with AI",
-    description: "Professional AI-powered design platform. Create graphics, UI/UX mockups, and logos with the power of artificial intelligence.",
+    title: "Design Editor — Create, Edit, Export",
+    description: "Edit graphics and UI mockups on a structured canvas. Save and reopen projects, then export SVG, PNG, or PDF. AI generation is optional.",
     images: [
       {
         url: "/og-image.png",
@@ -47,8 +31,8 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
-    title: "AI Design Tool - Create Stunning Designs with AI",
-    description: "Professional AI-powered design platform. Create graphics, UI/UX mockups, and logos with the power of artificial intelligence.",
+    title: "Design Editor — Create, Edit, Export",
+    description: "Edit graphics and UI mockups on a structured canvas. Save and reopen projects, then export SVG, PNG, or PDF. AI generation is optional.",
     images: ["/og-image.png"],
   },
   robots: {
@@ -62,9 +46,6 @@ export const metadata: Metadata = {
       "max-snippet": -1,
     },
   },
-  verification: {
-    google: "your-google-verification-code",
-  },
 };
 
 export default function RootLayout({
@@ -77,9 +58,7 @@ export default function RootLayout({
       <head>
         <ThemeScript />
       </head>
-      <body
-        className={`${inter.variable} ${geistSans.variable} ${geistMono.variable} antialiased`}
-      >
+      <body className="antialiased">
         <Providers>
           {children}
         </Providers>

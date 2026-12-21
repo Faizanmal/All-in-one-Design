@@ -72,6 +72,8 @@ class CommentThreadSerializer(serializers.ModelSerializer):
     resolved_by = UserBasicSerializer(read_only=True)
     comment_count = serializers.SerializerMethodField()
     latest_comment = serializers.SerializerMethodField()
+    anchor_state = serializers.SerializerMethodField()
+    anchor_position = serializers.SerializerMethodField()
     
     class Meta:
         model = CommentThread
@@ -80,6 +82,8 @@ class CommentThreadSerializer(serializers.ModelSerializer):
             'status', 'assignee', 'priority', 'label', 'tags',
             'created_by', 'resolved_by', 'resolved_at',
             'version_id', 'comment_count', 'latest_comment',
+            'anchor_state',
+            'anchor_position',
             'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_by', 'resolved_by', 'resolved_at', 'created_at', 'updated_at']
@@ -96,6 +100,44 @@ class CommentThreadSerializer(serializers.ModelSerializer):
                 'created_at': comment.created_at
             }
         return None
+
+    @staticmethod
+    def _find_anchor_node(obj):
+        if not obj.element_id:
+            return None
+        data = obj.project.design_data or {}
+        roots = data.get('objects', []) if isinstance(data, dict) else []
+        pending = list(roots) if isinstance(roots, list) else []
+        while pending:
+            node = pending.pop()
+            if not isinstance(node, dict):
+                continue
+            if str(node.get('id', '')) == obj.element_id:
+                return node
+            children = node.get('objects') or node.get('children') or []
+            if isinstance(children, list):
+                pending.extend(children)
+        return None
+
+    def get_anchor_state(self, obj):
+        """Tell review clients when a pinned canvas node was deleted."""
+        if not obj.element_id:
+            return 'unanchored'
+        return 'attached' if self._find_anchor_node(obj) else 'node_deleted'
+
+    def get_anchor_position(self, obj):
+        """Return current node geometry so comment pins follow node movement."""
+        node = self._find_anchor_node(obj)
+        if not node:
+            return None
+        left = node.get('left', node.get('x', obj.x))
+        top = node.get('top', node.get('y', obj.y))
+        width = node.get('width', 0) or 0
+        height = node.get('height', 0) or 0
+        try:
+            return {'x': float(left) + float(width) / 2, 'y': float(top) + float(height) / 2}
+        except (TypeError, ValueError):
+            return {'x': obj.x, 'y': obj.y}
     
     def create(self, validated_data):
         validated_data['created_by'] = self.context['request'].user
@@ -190,6 +232,9 @@ class CreateCommentSerializer(serializers.Serializer):
     
     # Thread creation (if thread_id not provided)
     project_id = serializers.IntegerField(required=False)
+    # Accept the older/public ``project`` spelling while normalizing to the
+    # canonical project_id field used internally.
+    project = serializers.IntegerField(required=False, write_only=True)
     frame_id = serializers.CharField(required=False, allow_blank=True)
     element_id = serializers.CharField(required=False, allow_blank=True)
     x = serializers.FloatField(required=False, default=0)
@@ -209,6 +254,15 @@ class CreateCommentSerializer(serializers.Serializer):
         child=serializers.CharField(),
         required=False
     )
+
+    def validate(self, attrs):
+        if 'project_id' not in attrs and 'project' in attrs:
+            attrs['project_id'] = attrs.pop('project')
+        else:
+            attrs.pop('project', None)
+        if not attrs.get('thread_id') and 'project_id' not in attrs:
+            raise serializers.ValidationError({'project_id': 'This field is required when creating a thread.'})
+        return attrs
 
 
 class ResolveThreadSerializer(serializers.Serializer):

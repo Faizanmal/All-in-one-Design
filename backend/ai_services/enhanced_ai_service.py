@@ -15,7 +15,9 @@ class EnhancedAIDesignService:
     """
     
     def __init__(self):
-        self.openai_client = OpenAI(api_key=os.getenv('OPENAI_API_KEY'))
+        # Lazy / optional — must not raise when keys are absent (schema / deploy checks)
+        openai_key = os.getenv('OPENAI_API_KEY') or ''
+        self.openai_client = OpenAI(api_key=openai_key) if openai_key else None
         self.groq_client = groq.Groq(api_key=os.getenv('GROQ_API_KEY')) if os.getenv('GROQ_API_KEY') else None
     
     def generate_design_variants(

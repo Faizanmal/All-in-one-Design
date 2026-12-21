@@ -1,0 +1,8 @@
+{
+  "fixture": "src/__fixtures__/performance-large-design-v1.json",
+  "minimum_objects": 500,
+  "maximum_document_bytes": 1000000,
+  "maximum_migration_p95_ms": 1000,
+  "reopen_close_cycles": 12,
+  "lifecycle_budget": "all Fabric instances disposed and editor-owned listeners cleared after every close"
+}

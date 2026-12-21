@@ -1,7 +1,7 @@
 from rest_framework import serializers
 from .models import (
     Agency, AgencyMember, Client, ClientPortal, ClientFeedback,
-    APIKey, AgencyBilling, AgencyInvoice, BrandLibrary
+    APIKey, AgencyBilling, AgencyInvoice, BrandLibrary, ClientApproval
 )
 
 
@@ -66,15 +66,30 @@ class AgencyCreateSerializer(AgencyScopedSerializer):
 
 
 class ClientPortalSerializer(AgencyScopedSerializer):
+    client_name = serializers.ReadOnlyField(source='client.name')
+
+    def validate_visible_projects(self, projects):
+        view = self.context.get('view')
+        agency_id = getattr(view, 'kwargs', {}).get('agency_pk')
+        if not agency_id:
+            return projects
+        agency = Agency.objects.filter(pk=agency_id).first()
+        if not agency:
+            raise serializers.ValidationError('The selected agency is unavailable.')
+        allowed_user_ids = list(agency.members.values_list('user_id', flat=True)) + [agency.owner_id]
+        if any(project.user_id not in allowed_user_ids for project in projects):
+            raise serializers.ValidationError('Only projects owned by this agency or its members can be shared.')
+        return projects
+
     class Meta:
         model = ClientPortal
         fields = [
-            'id', 'is_active', 'access_token', 'token_expires',
+            'id', 'client', 'client_name', 'is_active', 'access_token', 'token_expires',
             'welcome_message', 'custom_css', 'visible_projects',
             'allow_comments', 'allow_approvals',
             'last_accessed', 'access_count', 'created_at'
         ]
-        read_only_fields = ['id', 'access_token', 'last_accessed', 'access_count', 'created_at']
+        read_only_fields = ['id', 'client', 'client_name', 'access_token', 'last_accessed', 'access_count', 'created_at']
 
 
 class ClientSerializer(AgencyScopedSerializer):
@@ -106,6 +121,20 @@ class ClientFeedbackSerializer(AgencyScopedSerializer):
             'is_resolved', 'resolved_by', 'resolved_at', 'created_at'
         ]
         read_only_fields = ['id', 'created_at']
+
+
+class ClientApprovalSerializer(serializers.ModelSerializer):
+    client_name = serializers.ReadOnlyField(source='client.name')
+    project_name = serializers.ReadOnlyField(source='project.name')
+
+    class Meta:
+        model = ClientApproval
+        fields = [
+            'id', 'client', 'client_name', 'project', 'project_name', 'snapshot',
+            'revision_number', 'revision_hash', 'decision', 'message',
+            'reviewer_name', 'reviewer_email', 'trace_id', 'created_at',
+        ]
+        read_only_fields = fields
 
 
 class APIKeySerializer(AgencyScopedSerializer):

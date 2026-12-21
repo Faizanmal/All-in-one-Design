@@ -31,6 +31,10 @@ app.conf.beat_schedule = {
         'task': 'analytics.tasks.generate_daily_analytics',
         'schedule': crontab(hour=0, minute=30),  # Daily at 12:30 AM
     },
+    'cleanup-product-analytics-retention': {
+        'task': 'analytics.tasks.cleanup_old_activities',
+        'schedule': crontab(hour=2, minute=30),  # Raw events: 90 days; daily summaries: 365 days
+    },
     'cleanup-old-logs': {
         'task': 'backend.tasks.cleanup_old_logs',
         'schedule': crontab(hour=3, minute=0, day_of_week=0),  # Weekly on Sunday at 3 AM

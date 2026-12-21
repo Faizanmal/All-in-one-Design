@@ -120,18 +120,32 @@ class UserIntegrationViewSet(viewsets.ModelViewSet):
             )
             resp.raise_for_status()
             token_data = resp.json()
+            if not isinstance(token_data, dict) or not isinstance(token_data.get('access_token'), str) or not token_data['access_token']:
+                raise ValueError('Invalid token response')
 
-            integration.access_token = token_data.get('access_token', integration.access_token)
+            integration.access_token = token_data['access_token']
             if token_data.get('refresh_token'):
                 integration.refresh_token = token_data['refresh_token']
-            expires_in = token_data.get('expires_in', 3600)
+            expires_in = min(max(int(token_data.get('expires_in', 3600)), 1), 31_536_000)
             integration.token_expires = timezone.now() + timezone.timedelta(seconds=expires_in)
-            integration.save()
+            integration.status = 'connected'
+            integration.error_message = ''
+            integration.save(update_fields=['access_token', 'refresh_token', 'token_expires', 'status', 'error_message'])
 
             return Response({'status': 'refreshed', 'expires': integration.token_expires})
-        except Exception:
+        except http_requests.HTTPError as exc:
+            if exc.response is not None and exc.response.status_code in (400, 401, 403):
+                integration.status = 'expired'
+                integration.error_message = 'Provider access expired or was revoked. Reconnect this service.'
+                integration.save(update_fields=['status', 'error_message'])
+                return Response({'error': integration.error_message}, status=status.HTTP_401_UNAUTHORIZED)
             return Response(
-                {'error': 'Failed to refresh token. Please reconnect the integration.'},
+                {'error': 'Failed to refresh token. Please retry or reconnect the integration.'},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        except (http_requests.RequestException, ValueError, TypeError):
+            return Response(
+                {'error': 'Failed to refresh token. Please retry or reconnect the integration.'},
                 status=status.HTTP_502_BAD_GATEWAY,
             )
 
@@ -154,7 +168,7 @@ class UserIntegrationViewSet(viewsets.ModelViewSet):
         integration = self.get_object()
         
         from .connection_flow import sync_snapshot
-        return sync_snapshot(integration)
+        return sync_snapshot(integration, request=request)
 
 
 

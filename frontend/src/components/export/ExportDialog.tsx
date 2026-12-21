@@ -33,6 +33,9 @@ export default function ExportDialog({
   const [jobs, setJobs] = useState<ExportJob[]>([]);
   const [exporting, setExporting] = useState(false);
   const [activeTab, setActiveTab] = useState<'single' | 'batch' | 'jobs'>('single');
+  const [jobError, setJobError] = useState('');
+  const [jobStatus, setJobStatus] = useState('');
+  const [retryingJob, setRetryingJob] = useState<number | null>(null);
 
   // Export options
   const [quality, setQuality] = useState(90);
@@ -43,6 +46,8 @@ export default function ExportDialog({
     if (isOpen) {
       loadTemplates();
       loadJobs();
+      const poll = window.setInterval(() => { void loadJobs(); }, 3000);
+      return () => window.clearInterval(poll);
     }
   }, [isOpen]);
 
@@ -59,8 +64,10 @@ export default function ExportDialog({
     try {
       const data = await exportAPI.getExportJobs();
       setJobs(data.results || data);
+      setJobError('');
     } catch (error) {
       console.error('Failed to load export jobs:', error);
+      setJobError('Export job status could not be refreshed. Retry loading the jobs.');
     }
   };
 
@@ -153,13 +160,30 @@ export default function ExportDialog({
     if (!job.file_url) return;
 
     try {
-      const response = await fetch(job.file_url);
-      const blob = await response.blob();
+      // Use the authenticated owner-scoped download endpoint instead of a raw
+      // storage URL, so a stale or copied file URL cannot bypass authorization.
+      const blob = await exportAPI.downloadExportJob(job.id);
       exportAPI.downloadBlob(blob, `batch-export-${job.id}.zip`);
+      setJobStatus(`Export job ${job.id} downloaded.`);
     } catch (error) {
       console.error('Download failed:', error);
-      alert('Download failed. Please try again.');
+      setJobError(`Download for export job ${job.id} failed. Check access and retry.`);
     }
+  };
+
+  const retryExportJob = async (job: ExportJob) => {
+    if (retryingJob !== null) return;
+    setRetryingJob(job.id);
+    setJobError('');
+    setJobStatus(`Retrying export job ${job.id}…`);
+    try {
+      const updated = await exportAPI.retryExportJob(job.id);
+      setJobs(current => current.map(item => item.id === job.id ? updated : item));
+      setJobStatus(`Export job ${job.id} was queued again.`);
+    } catch {
+      setJobError(`Export job ${job.id} could not be retried. Refresh the job status and try again.`);
+      setJobStatus('');
+    } finally { setRetryingJob(null); }
   };
 
   if (!isOpen) return null;
@@ -390,7 +414,9 @@ export default function ExportDialog({
 
           {/* Export Jobs */}
           {activeTab === 'jobs' && (
-            <div className="space-y-4">
+            <div className="space-y-4" aria-live="polite">
+              {jobError && <p role="alert" className="rounded border border-red-300 p-3 text-sm text-red-800">{jobError}<button className="ml-2 underline" onClick={() => void loadJobs()}>Retry loading jobs</button></p>}
+              {jobStatus && <p role="status" className="rounded border p-3 text-sm">{jobStatus}</p>}
               {jobs.length > 0 ? (
                 jobs.map(job => (
                   <motion.div
@@ -417,16 +443,16 @@ export default function ExportDialog({
                     </div>
 
                     {/* Progress Bar */}
-                    {job.status === 'processing' && (
+                    {(job.status === 'processing' || job.status === 'pending') && (
                       <div className="mb-3">
-                        <div className="w-full bg-gray-200 rounded-full h-2">
+                        <div role="progressbar" aria-label={`Export job ${job.id} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={job.progress_percentage || 0} className="w-full bg-gray-200 rounded-full h-2">
                           <div
                             className="bg-blue-600 h-2 rounded-full transition-all duration-500"
-                            style={{ width: `${job.progress || 0}%` }}
+                            style={{ width: `${job.progress_percentage || 0}%` }}
                           />
                         </div>
                         <p className="text-xs text-gray-600 mt-1">
-                          {job.progress || 0}% complete
+                          {job.status === 'pending' ? 'Queued' : `${job.progress_percentage || 0}% complete`}
                         </p>
                       </div>
                     )}
@@ -443,8 +469,12 @@ export default function ExportDialog({
                     )}
 
                     {job.status === 'failed' && job.error_message && (
-                      <div className="bg-red-50 border border-red-200 rounded p-3 text-sm text-red-800">
-                        <strong>Error:</strong> {job.error_message}
+                      <div role="alert" className="bg-red-50 border border-red-200 rounded p-3 text-sm text-red-800">
+                        <strong>Action needed:</strong> {job.error_message}
+                        {job.error_details?.trace_id && <p className="mt-1 font-mono text-xs">Share trace ID with support: {job.error_details.trace_id}</p>}
+                        <button onClick={() => void retryExportJob(job)} disabled={retryingJob !== null} className="mt-2 rounded border border-red-400 px-3 py-1 font-medium disabled:opacity-50">
+                          {retryingJob === job.id ? 'Queueing retry…' : 'Retry export'}
+                        </button>
                       </div>
                     )}
                   </motion.div>

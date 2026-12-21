@@ -9,38 +9,43 @@ from projects.models import Project, DesignComponent
 from ai_services.models import AIGenerationRequest
 from .models import UserActivity, ProjectAnalytics, AIUsageMetrics, DailyUsageStats
 from decimal import Decimal, InvalidOperation
-
-
-def get_client_ip(request):
-    """Extract client IP from request"""
-    x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-    if x_forwarded_for:
-        ip = x_forwarded_for.split(',')[0]
-    else:
-        ip = request.META.get('REMOTE_ADDR')
-    return ip
+from .privacy import run_with_product_analytics_consent
 
 
 @receiver(user_logged_in)
 def log_user_login(sender, request, user, **kwargs):
-    """Track user login"""
-    UserActivity.objects.create(
-        user=user,
-        activity_type='login',
-        ip_address=get_client_ip(request) if request else None,
-        user_agent=request.META.get('HTTP_USER_AGENT', '') if request else '',
-    )
+    """Track login as a minimal event; security IP history is stored separately."""
+    from teams.models import WorkspaceMembership
+    previous_activity = UserActivity.objects.filter(user=user).exclude(
+        activity_type__in=('login', 'logout', 'retention_return')
+    ).order_by('-timestamp').values_list('timestamp', flat=True).first()
+
+    def record_login_and_retention():
+        UserActivity.objects.create(user=user, activity_type='login')
+        if previous_activity is None:
+            return
+        days = (timezone.now() - previous_activity).days
+        bucket = '30d' if days >= 30 else '7d' if days >= 7 else '1d' if days >= 1 else None
+        if not bucket:
+            return
+        for workspace_id in WorkspaceMembership.objects.filter(
+            user=user, is_active=True, workspace__is_active=True,
+        ).values_list('workspace_id', flat=True):
+            UserActivity.objects.create(
+                user=user,
+                activity_type='retention_return',
+                metadata={'workspace_id': str(workspace_id), 'day_bucket': bucket},
+            )
+
+    run_with_product_analytics_consent(user, record_login_and_retention)
 
 
 @receiver(user_logged_out)
 def log_user_logout(sender, request, user, **kwargs):
     """Track user logout"""
     if user:
-        UserActivity.objects.create(
-            user=user,
-            activity_type='logout',
-            ip_address=get_client_ip(request) if request else None,
-            user_agent=request.META.get('HTTP_USER_AGENT', '') if request else '',
+        run_with_product_analytics_consent(
+            user, lambda: UserActivity.objects.create(user=user, activity_type='logout')
         )
 
 
@@ -48,32 +53,45 @@ def log_user_logout(sender, request, user, **kwargs):
 def track_project_activity(sender, instance, created, **kwargs):
     """Track project creation and updates"""
     if created:
-        UserActivity.objects.create(
-            user=instance.user,
-            activity_type='project_create',
-            metadata={'project_id': instance.id, 'project_name': instance.name}
-        )
-        
-        # Create analytics record
-        ProjectAnalytics.objects.create(project=instance)
-        
-        # Update daily stats
-        update_daily_stats(instance.user, 'projects_created')
+        def record_project_creation():
+            UserActivity.objects.create(
+                user=instance.user,
+                activity_type='project_create',
+                metadata={
+                    'project_id': instance.id,
+                    **({'workspace_id': str(instance.workspace_id)} if instance.workspace_id else {}),
+                },
+            )
+            if not UserActivity.objects.filter(user=instance.user, activity_type='project_create').exclude(metadata__project_id=instance.id).exists():
+                UserActivity.objects.create(
+                    user=instance.user,
+                    activity_type='activation',
+                    metadata={
+                        'milestone': 'first_project',
+                        **({'workspace_id': str(instance.workspace_id)} if instance.workspace_id else {}),
+                    },
+                )
+            ProjectAnalytics.objects.get_or_create(project=instance)
+            update_daily_stats(instance.user, 'projects_created')
+        run_with_product_analytics_consent(instance.user, record_project_creation)
     else:
-        # Get or create analytics
-        analytics, _ = ProjectAnalytics.objects.get_or_create(project=instance)
-        analytics.edit_count += 1
-        analytics.last_edited = timezone.now()
-        analytics.save()
+        def record_project_update():
+            analytics, _ = ProjectAnalytics.objects.get_or_create(project=instance)
+            analytics.edit_count += 1
+            analytics.last_edited = timezone.now()
+            analytics.save()
+        run_with_product_analytics_consent(instance.user, record_project_update)
 
 
 @receiver(post_save, sender=DesignComponent)
 def update_project_component_analytics(sender, instance, created, **kwargs):
     """Update project analytics when components are added"""
-    analytics, _ = ProjectAnalytics.objects.get_or_create(project=instance.project)
-    analytics.total_components = instance.project.components.count()
-    analytics.ai_generated_components = instance.project.components.filter(ai_generated=True).count()
-    analytics.save()
+    def update():
+        analytics, _ = ProjectAnalytics.objects.get_or_create(project=instance.project)
+        analytics.total_components = instance.project.components.count()
+        analytics.ai_generated_components = instance.project.components.filter(ai_generated=True).count()
+        analytics.save()
+    run_with_product_analytics_consent(instance.project.user, update)
 
 
 @receiver(post_save, sender=AIGenerationRequest)
@@ -136,19 +154,13 @@ def calculate_cost(tokens, model):
 def update_daily_stats(user, field_name, tokens=None, cost=None):
     """Update or create daily usage stats"""
     today = timezone.now().date()
-    stats, created = DailyUsageStats.objects.get_or_create(
-        user=user,
-        date=today,
-    )
-    
-    # Increment the specified field
-    current_value = getattr(stats, field_name, 0)
-    setattr(stats, field_name, current_value + 1)
-    
-    # Update tokens and cost if provided
-    if tokens:
-        stats.ai_tokens_used += tokens
-    if cost is not None:
-        stats.ai_cost += cost
-    
-    stats.save()
+    def update():
+        stats, _ = DailyUsageStats.objects.get_or_create(user=user, date=today)
+        current_value = getattr(stats, field_name, 0)
+        setattr(stats, field_name, current_value + 1)
+        if tokens:
+            stats.ai_tokens_used += tokens
+        if cost is not None:
+            stats.ai_cost += cost
+        stats.save()
+    run_with_product_analytics_consent(user, update)

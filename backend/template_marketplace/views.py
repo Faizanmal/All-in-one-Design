@@ -6,11 +6,15 @@ from rest_framework.views import APIView
 from django.shortcuts import get_object_or_404
 from django.db.models import Q, F, Avg
 from django.utils.text import slugify
+from django.db import transaction, IntegrityError
+import copy
+import uuid
 from drf_spectacular.utils import extend_schema
 
 from .models import (
     TemplateCategory, MarketplaceTemplate, TemplateReview,
-    TemplatePurchase, TemplateFavorite, CreatorProfile, TemplateCollection
+    TemplatePurchase, TemplateFavorite, CreatorProfile, TemplateCollection,
+    TemplateLicenseGrant
 )
 from .serializers import (
     TemplateCategorySerializer, MarketplaceTemplateListSerializer,
@@ -18,8 +22,9 @@ from .serializers import (
     TemplateReviewSerializer,
     TemplatePurchaseSerializer, CreatorProfileSerializer,
     TemplateCollectionSerializer,
-    TemplateSearchSerializer, PurchaseRequestSerializer
+    TemplateSearchSerializer, PurchaseRequestSerializer, TemplateLicenseGrantSerializer
 )
+from .licensing import LICENSE_TERMS_VERSION, license_terms_snapshot
 
 
 class TemplateCategoryViewSet(viewsets.ReadOnlyModelViewSet):
@@ -64,7 +69,12 @@ class MarketplaceTemplateViewSet(viewsets.ModelViewSet):
         return MarketplaceTemplateSerializer
     
     def get_queryset(self):
-        queryset = MarketplaceTemplate.objects.filter(status='approved')
+        if self.action == 'my_templates':
+            queryset = MarketplaceTemplate.objects.filter(creator=self.request.user)
+        elif self.action in ['update', 'partial_update', 'destroy']:
+            queryset = MarketplaceTemplate.objects.filter(creator=self.request.user)
+        else:
+            queryset = MarketplaceTemplate.objects.filter(status='approved')
         
         # Filter by category
         category = self.request.query_params.get('category')
@@ -100,6 +110,97 @@ class MarketplaceTemplateViewSet(viewsets.ModelViewSet):
         # Increment view count
         MarketplaceTemplate.objects.filter(pk=instance.pk).update(views=F('views') + 1)
         return super().retrieve(request, *args, **kwargs)
+
+    @action(detail=True, methods=['post'])
+    def use(self, request, slug=None):
+        """Clone an approved and entitled template as an editable project."""
+        from projects.models import Project
+
+        template = self.get_object()
+        if template.pricing_type != 'free' and not TemplatePurchase.objects.filter(
+            template=template, user=request.user, status='completed'
+        ).exists():
+            return Response({'error': 'template_purchase_required', 'code': 'template_purchase_required', 'trace_id': str(uuid.uuid4())}, status=status.HTTP_403_FORBIDDEN)
+        data = template.template_data
+        if not isinstance(data, dict):
+            return Response({'error': 'Template document is invalid', 'code': 'template_document_invalid', 'trace_id': str(uuid.uuid4())}, status=status.HTTP_400_BAD_REQUEST)
+        width, height = template.canvas_width, template.canvas_height
+        if width <= 0 or height <= 0 or width > 20000 or height > 20000 or width * height > 100_000_000:
+            return Response({'error': 'Template dimensions exceed supported bounds', 'code': 'template_dimensions_invalid', 'trace_id': str(uuid.uuid4())}, status=status.HTTP_400_BAD_REQUEST)
+        name = request.data.get('name', f'{template.title} - Copy')
+        project_type = request.data.get('project_type', 'graphic')
+        if not isinstance(name, str) or not name.strip() or project_type not in dict(Project.PROJECT_TYPES):
+            return Response({'error': 'A project name and valid project type are required', 'code': 'template_clone_invalid'}, status=status.HTTP_400_BAD_REQUEST)
+
+        raw_request_key = request.headers.get('Idempotency-Key')
+        request_key = None
+        if raw_request_key:
+            try:
+                request_key = uuid.UUID(raw_request_key)
+            except (ValueError, TypeError, AttributeError):
+                return Response({'error': 'Idempotency-Key must be a UUID', 'code': 'idempotency_key_invalid', 'trace_id': str(uuid.uuid4())}, status=400)
+            prior = TemplateLicenseGrant.objects.filter(user=request.user, request_key=request_key).select_related('project', 'template').first()
+            if prior:
+                if prior.template_id != template.id:
+                    return Response({'error': 'Idempotency-Key was already used for another template', 'code': 'idempotency_key_conflict', 'trace_id': str(uuid.uuid4())}, status=409)
+                if prior.project_id is None:
+                    return Response({'error': 'Previous project copy is no longer available', 'code': 'template_copy_unavailable', 'trace_id': str(uuid.uuid4())}, status=410)
+                return Response({
+                    'status': 'success', 'message': 'Existing editable project copy returned',
+                    'project_id': prior.project_id, 'project_name': prior.project.name,
+                    'license_grant_id': prior.id, 'license_type': prior.license_type_snapshot,
+                    'commercial_use': prior.commercial_use_snapshot, 'trace_id': str(uuid.uuid4()),
+                }, status=status.HTTP_200_OK)
+
+        try:
+            with transaction.atomic():
+                project = Project.objects.create(
+                    user=request.user,
+                    name=name.strip(),
+                    description=template.description,
+                    project_type=project_type,
+                    canvas_width=width,
+                    canvas_height=height,
+                    canvas_background=str(data.get('canvas_background', '#FFFFFF')),
+                    design_data=copy.deepcopy(data),
+                    color_palette=copy.deepcopy(data.get('color_palette', [])),
+                    suggested_fonts=copy.deepcopy(data.get('suggested_fonts', [])),
+                )
+                grant = TemplateLicenseGrant.objects.create(
+                    template=template, user=request.user, project=project,
+                    template_title_snapshot=template.title,
+                    license_type_snapshot=template.license_type,
+                    commercial_use_snapshot=template.commercial_use,
+                    license_terms_version=LICENSE_TERMS_VERSION,
+                    license_terms_snapshot=license_terms_snapshot(template),
+                    request_key=request_key,
+                )
+                MarketplaceTemplate.objects.filter(pk=template.pk).update(downloads=F('downloads') + 1)
+        except IntegrityError:
+            if request_key is None:
+                raise
+            prior = TemplateLicenseGrant.objects.filter(user=request.user, request_key=request_key).select_related('project', 'template').first()
+            if prior and prior.template_id == template.id and prior.project_id:
+                return Response({
+                    'status': 'success', 'message': 'Existing editable project copy returned',
+                    'project_id': prior.project_id, 'project_name': prior.project.name,
+                    'license_grant_id': prior.id, 'license_type': prior.license_type_snapshot,
+                    'commercial_use': prior.commercial_use_snapshot, 'trace_id': str(uuid.uuid4()),
+                }, status=status.HTTP_200_OK)
+            return Response({'error': 'Idempotency-Key was already used', 'code': 'idempotency_key_conflict', 'trace_id': str(uuid.uuid4())}, status=409)
+
+        return Response({
+            'status': 'success',
+            'message': 'Editable project created from template',
+            'project_id': project.id,
+            'project_name': project.name,
+            'license_grant_id': grant.id,
+            'license_type': grant.license_type_snapshot,
+            'commercial_use': grant.commercial_use_snapshot,
+            'license_terms_version': grant.license_terms_version,
+            'license_terms': grant.license_terms_snapshot,
+            'trace_id': str(uuid.uuid4()),
+        }, status=status.HTTP_201_CREATED)
     
     @action(detail=False, methods=['get'])
     def my_templates(self, request):
@@ -220,27 +321,12 @@ class MarketplaceTemplateViewSet(viewsets.ModelViewSet):
         ).exists():
             return Response({'error': 'Already purchased'}, status=status.HTTP_400_BAD_REQUEST)
         
-        # Create purchase record
-        purchase = TemplatePurchase.objects.create(
-            template=template,
-            user=request.user,
-            amount=template.effective_price,
-            status='completed',  # In production, integrate with payment gateway
-        )
-        
-        # Update template stats
-        MarketplaceTemplate.objects.filter(pk=template.pk).update(downloads=F('downloads') + 1)
-        
-        # Update creator stats
-        try:
-            profile = template.creator.creator_profile
-            profile.total_sales += 1
-            profile.total_earnings += template.effective_price
-            profile.save()
-        except CreatorProfile.DoesNotExist:
-            pass
-        
-        return Response(TemplatePurchaseSerializer(purchase).data)
+        # Never create a completed paid entitlement without a verified payment.
+        return Response({
+            'error': 'Paid template checkout is unavailable until payment processing is configured.',
+            'code': 'template_checkout_unavailable',
+            'trace_id': str(uuid.uuid4()),
+        }, status=status.HTTP_503_SERVICE_UNAVAILABLE)
     
     @action(detail=True, methods=['get'])
     def download(self, request, slug=None):
@@ -428,3 +514,12 @@ class PurchasedTemplatesView(APIView):
         ).select_related('template')
         
         return Response(TemplatePurchaseSerializer(purchases, many=True).data)
+
+
+class TemplateLicenseGrantListView(APIView):
+    """License records for editable copies owned by the signed-in user."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        grants = TemplateLicenseGrant.objects.filter(user=request.user).select_related('template', 'project')
+        return Response(TemplateLicenseGrantSerializer(grants, many=True).data)

@@ -97,7 +97,7 @@ class TestTeamViewSet:
     """Tests for Team API endpoints."""
 
     def test_list_teams(self, auth_client, team):
-        response = auth_client.get('/api/v1/teams/')
+        response = auth_client.get('/api/v1/teams/teams/')
         assert response.status_code == status.HTTP_200_OK
 
     def test_create_team(self, auth_client, user):
@@ -106,25 +106,25 @@ class TestTeamViewSet:
             'slug': 'api-team',
             'description': 'Created via API',
         }
-        response = auth_client.post('/api/v1/teams/', payload)
+        response = auth_client.post('/api/v1/teams/teams/', payload)
         assert response.status_code == status.HTTP_201_CREATED
 
     def test_retrieve_team(self, auth_client, team):
-        response = auth_client.get(f'/api/v1/teams/{team.id}/')
+        response = auth_client.get(f'/api/v1/teams/teams/{team.id}/')
         assert response.status_code == status.HTTP_200_OK
 
     def test_update_team(self, auth_client, team):
         payload = {'name': 'Updated Team'}
-        response = auth_client.patch(f'/api/v1/teams/{team.id}/', payload)
+        response = auth_client.patch(f'/api/v1/teams/teams/{team.id}/', payload)
         assert response.status_code == status.HTTP_200_OK
 
     def test_delete_team(self, auth_client, team):
-        response = auth_client.delete(f'/api/v1/teams/{team.id}/')
+        response = auth_client.delete(f'/api/v1/teams/teams/{team.id}/')
         assert response.status_code in [200, 204]
 
     def test_create_team_unauthenticated(self, api_client, db):
         payload = {'name': 'No Auth', 'slug': 'no-auth'}
-        response = api_client.post('/api/v1/teams/', payload)
+        response = api_client.post('/api/v1/teams/teams/', payload)
         assert response.status_code == status.HTTP_401_UNAUTHORIZED
 
 
@@ -133,19 +133,19 @@ class TestTeamMembers:
     """Tests for team member management."""
 
     def test_list_members(self, auth_client, team):
-        response = auth_client.get(f'/api/v1/teams/{team.id}/members/')
+        response = auth_client.get(f'/api/v1/teams/teams/{team.id}/members/')
         assert response.status_code == status.HTTP_200_OK
 
     def test_invite_member(self, auth_client, team):
         payload = {'email': 'new@example.com', 'role': 'member'}
         response = auth_client.post(
-            f'/api/v1/teams/{team.id}/invite_member/', payload
+            f'/api/v1/teams/teams/{team.id}/invite_member/', payload
         )
         assert response.status_code in [200, 201]
 
     def test_my_permissions(self, auth_client, team):
         response = auth_client.get(
-            f'/api/v1/teams/{team.id}/my_permissions/'
+            f'/api/v1/teams/teams/{team.id}/my-permissions/'
         )
         assert response.status_code == status.HTTP_200_OK
 
@@ -155,11 +155,11 @@ class TestTeamProjects:
     """Tests for team project management."""
 
     def test_list_team_projects(self, auth_client, team):
-        response = auth_client.get(f'/api/v1/teams/{team.id}/projects/')
+        response = auth_client.get(f'/api/v1/teams/teams/{team.id}/projects/')
         assert response.status_code == status.HTTP_200_OK
 
     def test_team_activity(self, auth_client, team):
-        response = auth_client.get(f'/api/v1/teams/{team.id}/activity/')
+        response = auth_client.get(f'/api/v1/teams/teams/{team.id}/activity/')
         assert response.status_code == status.HTTP_200_OK
 
 

@@ -379,6 +379,7 @@ class PluginLogViewSet(viewsets.ReadOnlyModelViewSet):
 # Import plugin runtime for execution
 from rest_framework.decorators import api_view, permission_classes as perm_classes  # noqa: E402
 from .runtime import plugin_runtime  # noqa: E402
+from .public_contract import validate_plugin_intent  # noqa: E402
 
 
 @api_view(['POST'])
@@ -395,83 +396,27 @@ def execute_plugin(request, installation_id):
         "element_ids": [...]  // Optional element context
     }
     """
-    try:
-        installation = get_object_or_404(
-            PluginInstallation,
-            id=installation_id,
-            user=request.user,
-            is_active=True
-        )
-        
-        function_name = request.data.get('function', 'main')
-        args = request.data.get('args', {})
-        project_id = request.data.get('project_id')
-        element_ids = request.data.get('element_ids', [])
-        
-        # Check if plugin is enabled
-        if not installation.is_enabled:
-            return Response(
-                {'error': 'Plugin is disabled'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        
-        # Get latest version
-        plugin = installation.plugin
-        version = plugin.versions.filter(status='approved').order_by('-version').first()
-        
-        if not version:
-            return Response(
-                {'error': 'No approved version available'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        
-        # Build context
-        context = {
-            'user_id': request.user.id,
-            'project_id': project_id,
-            'element_ids': element_ids,
-            'settings': installation.custom_settings or {},
-        }
-        
-        # Execute in runtime
-        result = plugin_runtime.execute_plugin(
-            plugin_id=str(plugin.id),
-            code=version.code if hasattr(version, 'code') else '',
-            function_name=function_name,
-            args=args,
-            context=context,
-            permissions=plugin.permissions or [],
-        )
-        
-        # Log execution
-        PluginLog.objects.create(
-            installation=installation,
-            level='info',
-            message=f'Executed function: {function_name}',
-            data={'args': args, 'result_type': type(result).__name__}
-        )
-        
-        return Response({
-            'status': 'success',
-            'result': result,
-            'plugin': plugin.name,
-            'function': function_name,
-        })
-        
-    except Exception as e:
-        # Log error
-        if 'installation' in locals():
-            PluginLog.objects.create(
-                installation=installation,
-                level='error',
-                message=f'Execution failed: {str(e)}',
-                data={'function': function_name, 'error': str(e)}
-            )
-        
-        return Response(
-            {'error': 'Plugin execution failed', 'details': str(e)},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR
-        )
+    error = validate_plugin_intent(request.data)
+    if error:
+        return Response({'error': error}, status=status.HTTP_400_BAD_REQUEST)
+
+    installation = get_object_or_404(
+        PluginInstallation.objects.select_related('plugin'),
+        id=installation_id,
+        user=request.user,
+    )
+    if not installation.is_enabled:
+        return Response({'error': 'Plugin is disabled'}, status=status.HTTP_400_BAD_REQUEST)
+    element_ids = request.data.get('element_ids', [])
+    if not isinstance(element_ids, list) or len(element_ids) > 500:
+        return Response({'error': 'element_ids must be a list of at most 500 IDs'}, status=400)
+
+    # Never execute package code in-process. The current runtime has no
+    # isolated execute_plugin implementation or persisted user consent.
+    return Response({
+        'error': 'Plugin execution is unavailable until an isolated runtime and explicit permission grants are configured.',
+        'code': 'plugin_runtime_unavailable',
+    }, status=status.HTTP_501_NOT_IMPLEMENTED)
 
 
 @api_view(['POST'])
@@ -486,50 +431,23 @@ def trigger_plugin_event(request, installation_id):
         "data": {...}
     }
     """
-    try:
-        installation = get_object_or_404(
-            PluginInstallation,
-            id=installation_id,
-            user=request.user,
-            is_active=True
-        )
-        
-        event_name = request.data.get('event')
-        event_data = request.data.get('data', {})
-        
-        if not event_name:
-            return Response(
-                {'error': 'Event name is required'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        
-        plugin = installation.plugin
-        version = plugin.versions.filter(status='approved').order_by('-version').first()
-        
-        if not version:
-            return Response(
-                {'error': 'No approved version available'},
-                status=status.HTTP_400_BAD_REQUEST
-            )
-        
-        # Trigger event in runtime
-        result = plugin_runtime.trigger_event(
-            plugin_id=str(plugin.id),
-            event_name=event_name,
-            event_data=event_data,
-        )
-        
-        return Response({
-            'status': 'success',
-            'event': event_name,
-            'handlers_triggered': result.get('handlers_count', 0),
-        })
-        
-    except Exception as e:
-        return Response(
-            {'error': 'Event trigger failed', 'details': str(e)},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR
-        )
+    error = validate_plugin_intent({'event': request.data.get('event'), 'args': request.data.get('data', {})})
+    if error:
+        return Response({'error': error}, status=status.HTTP_400_BAD_REQUEST)
+
+    installation = get_object_or_404(
+        PluginInstallation.objects.select_related('plugin'),
+        id=installation_id,
+        user=request.user,
+    )
+    if not installation.is_enabled:
+        return Response({'error': 'Plugin is disabled'}, status=status.HTTP_400_BAD_REQUEST)
+    if not request.data.get('event'):
+        return Response({'error': 'Event name is required'}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({
+        'error': 'Plugin event execution is unavailable until an isolated runtime and explicit permission grants are configured.',
+        'code': 'plugin_runtime_unavailable',
+    }, status=status.HTTP_501_NOT_IMPLEMENTED)
 
 
 @api_view(['GET'])
