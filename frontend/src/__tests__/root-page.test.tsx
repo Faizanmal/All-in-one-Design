@@ -1,51 +1,40 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
-
-vi.mock('@/lib/auth-context', () => ({
-  useAuth: () => ({
-    user: null,
-    isAuthenticated: false,
-    isLoading: false,
-  }),
-  AuthProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
 import Home from '@/app/page';
 
-describe('Home (Root Page)', () => {
+describe('Home (Landing Page)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
   });
 
-  it('renders loading state', () => {
+  it('renders the hero headline and core product messaging', () => {
     render(<Home />);
-    const loading = screen.queryByText(/loading/i);
-    expect(loading).toBeDefined();
+    const heading = screen.getByRole('heading', { level: 1 });
+    expect(heading).toBeInTheDocument();
+    expect(heading.textContent).toMatch(/structured canvas/i);
   });
 
-  it('renders without crashing', () => {
-    render(<Home />);
-    const heading = document.querySelector('h1');
-    expect(heading).toBeDefined();
-  });
-
-  it('checks for auth_token in localStorage', () => {
-    render(<Home />);
-    expect(localStorage.getItem).toHaveBeenCalledWith('auth_token');
-  });
-
-  it('redirects to login when no token', () => {
+  it('shows Sign In and Start Designing CTAs when signed out', () => {
     localStorage.getItem = vi.fn().mockReturnValue(null);
     render(<Home />);
-    // useRouter().push should be called with /login
-    expect(true).toBe(true);
+    expect(screen.getAllByRole('link', { name: /sign in/i }).length).toBeGreaterThan(0);
+    expect(screen.getByRole('link', { name: /start designing free/i })).toHaveAttribute('href', '/signup');
   });
 
-  it('redirects to dashboard when token exists', () => {
+  it('shows workspace CTAs when an auth token exists', () => {
     localStorage.getItem = vi.fn().mockReturnValue('test-token');
     render(<Home />);
-    // useRouter().push should be called with /dashboard
-    expect(true).toBe(true);
+    expect(screen.getByRole('link', { name: /open dashboard/i })).toHaveAttribute('href', '/dashboard');
+    expect(screen.getByRole('link', { name: /open your workspace/i })).toHaveAttribute('href', '/dashboard');
+  });
+
+  it('renders key studio capabilities and AI failover providers', () => {
+    render(<Home />);
+    expect(screen.getByText(/Structured Fabric\.js Canvas/i)).toBeInTheDocument();
+    expect(screen.getByText(/Text-to-Layout & AI UI\/UX/i)).toBeInTheDocument();
+    expect(screen.getByText(/Production-Ready Exports/i)).toBeInTheDocument();
+    expect(screen.getByText('Groq')).toBeInTheDocument();
+    expect(screen.getByText('Gemini')).toBeInTheDocument();
   });
 });
