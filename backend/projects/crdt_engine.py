@@ -265,7 +265,7 @@ class CRDTDocument:
     def _checksum(self) -> str:
         """Quick integrity checksum of live elements."""
         snap = json.dumps(self.snapshot(), sort_keys=True)
-        return hashlib.md5(snap.encode()).hexdigest()[:12]
+        return hashlib.md5(snap.encode(), usedforsecurity=False).hexdigest()[:12]
 
     def to_dict(self):
         return {

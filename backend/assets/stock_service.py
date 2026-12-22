@@ -338,4 +338,4 @@ class StockAssetService:
 
     def _cache_key(self, *args) -> str:
         raw = ':'.join(str(a) for a in args)
-        return f'stock:{hashlib.md5(raw.encode()).hexdigest()}'
+        return f'stock:{hashlib.md5(raw.encode(), usedforsecurity=False).hexdigest()}'

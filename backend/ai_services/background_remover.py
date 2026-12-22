@@ -71,7 +71,7 @@ class BackgroundRemoverService:
         # Convert to RGB if needed (some formats don't support RGBA input)
 
         # Check cache
-        cache_key = f"bg_remove_{hashlib.md5(image_data[:1024]).hexdigest()}_{method}"
+        cache_key = f"bg_remove_{hashlib.md5(image_data[:1024], usedforsecurity=False).hexdigest()}_{method}"
         cached = cache.get(cache_key)
         if cached:
             return cached

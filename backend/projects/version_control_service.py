@@ -74,7 +74,7 @@ class VersionControlService:
             'timestamp': datetime.now().isoformat(),
             'design_data': design_data
         }, sort_keys=True)
-        commit_hash = hashlib.sha1(commit_content.encode()).hexdigest()
+        commit_hash = hashlib.sha1(commit_content.encode(), usedforsecurity=False).hexdigest()
         
         # Calculate changes
         changes_summary = {}

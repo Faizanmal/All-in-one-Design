@@ -15,6 +15,12 @@ const eslintConfig = defineConfig([
     ".npm-cache/**",
   ]),
   {
+    files: ["**/*.cjs"],
+    rules: {
+      "@typescript-eslint/no-require-imports": "off",
+    },
+  },
+  {
     rules: {
       "@typescript-eslint/no-unused-vars": ["warn", {
         "argsIgnorePattern": "^_",

@@ -160,7 +160,7 @@ class PromptCache:
 
     def get_key(self, prompt: str, canvas_w: int, canvas_h: int, style: str) -> str:
         key_data = f"{prompt}:{canvas_w}:{canvas_h}:{style}"
-        return f"design_spec_v2:{hashlib.md5(key_data.encode()).hexdigest()}"
+        return f"design_spec_v2:{hashlib.md5(key_data.encode(), usedforsecurity=False).hexdigest()}"
 
     def get(self, prompt: str, canvas_w: int, canvas_h: int, style: str) -> Optional[Dict]:
         if not self.enable:

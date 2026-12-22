@@ -238,7 +238,7 @@ def create_export_template(request):
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
     except Exception:
-        return _export_failure(request, project)
+        return _export_failure(request)
 
 
 @api_view(['POST'])

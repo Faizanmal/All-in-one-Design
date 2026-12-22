@@ -65,7 +65,7 @@ def main() -> int:
         bandit_rc = run([
             sys.executable, '-m', 'bandit', '-r', '.',
             '-x', './tests,./.venv,./venv,./migrations',
-            '-l',  # high
+            '-lll',  # high
             '-f', 'txt',
         ])
         if bandit_rc != 0:

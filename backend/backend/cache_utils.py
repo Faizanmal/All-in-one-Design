@@ -27,7 +27,8 @@ def cache_key_for_user(prefix: str, user_id: int, **extra) -> str:
     parts = [f"user:{user_id}", prefix]
     if extra:
         extra_hash = hashlib.md5(
-            json.dumps(extra, sort_keys=True, default=str).encode()
+            json.dumps(extra, sort_keys=True, default=str).encode(),
+            usedforsecurity=False,
         ).hexdigest()[:8]
         parts.append(extra_hash)
     return ":".join(parts)
@@ -38,7 +39,8 @@ def cache_key_global(prefix: str, **extra) -> str:
     parts = ["global", prefix]
     if extra:
         extra_hash = hashlib.md5(
-            json.dumps(extra, sort_keys=True, default=str).encode()
+            json.dumps(extra, sort_keys=True, default=str).encode(),
+            usedforsecurity=False,
         ).hexdigest()[:8]
         parts.append(extra_hash)
     return ":".join(parts)
