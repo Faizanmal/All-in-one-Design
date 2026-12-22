@@ -31,9 +31,9 @@ describe('Home (Landing Page)', () => {
 
   it('renders key studio capabilities and AI failover providers', () => {
     render(<Home />);
-    expect(screen.getByText(/Structured Fabric\.js Canvas/i)).toBeInTheDocument();
-    expect(screen.getByText(/Text-to-Layout & AI UI\/UX/i)).toBeInTheDocument();
-    expect(screen.getByText(/Production-Ready Exports/i)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Structured Fabric\.js Canvas/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Text-to-Layout & AI UI\/UX/i })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: /Production-Ready Exports/i })).toBeInTheDocument();
     expect(screen.getByText('Groq')).toBeInTheDocument();
     expect(screen.getByText('Gemini')).toBeInTheDocument();
   });
