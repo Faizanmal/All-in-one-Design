@@ -492,7 +492,10 @@ export function useCollaborationConnection(projectId: string) {
   // This hook would set up the WebSocket connection
   // Implementation depends on your WebSocket library preference
   
-  const wsUrl = `${process.env.NEXT_PUBLIC_WS_URL || 'ws://localhost:8000'}/ws/project/${projectId}/collaborate/`;
+  const wsBase = (process.env.NEXT_PUBLIC_WS_URL || 'ws://localhost:8000')
+    .replace(/\/ws\/?$/, '')
+    .replace(/\/$/, '');
+  const wsUrl = `${wsBase}/ws/project/${projectId}/collaborate/`;
   
   // Return connection status and methods
   return {

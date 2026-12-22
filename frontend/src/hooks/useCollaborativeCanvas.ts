@@ -30,7 +30,7 @@ export interface CanvasUpdate {
 function resolveWsBaseUrl(): string {
   if (typeof window === 'undefined') return '';
   const configured = process.env.NEXT_PUBLIC_WS_URL;
-  if (configured) return configured.replace(/\/$/, '');
+  if (configured) return configured.replace(/\/ws\/?$/, '').replace(/\/$/, '');
 
   const apiUrl = process.env.NEXT_PUBLIC_API_URL;
   if (apiUrl) {
