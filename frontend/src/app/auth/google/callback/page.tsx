@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, Suspense } from 'react';
+import { useEffect, useRef, useState, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { Loader2, AlertCircle, CheckCircle } from 'lucide-react';
@@ -11,20 +11,22 @@ function GoogleCallbackContent() {
   const { handleGoogleCallback } = useAuth();
   const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
   const [error, setError] = useState<string | null>(null);
-  const [processing, setProcessing] = useState(false);
+  const hasAttemptedRef = useRef(false);
 
   // Read primitive query values once so effect only runs when they change
   const code = searchParams.get('code');
   const state = searchParams.get('state');
   const errorParam = searchParams.get('error');
+  const errorDescription = searchParams.get('error_description');
 
   useEffect(() => {
-    const processCallback = async () => {
-      if (processing) return; // Prevent multiple calls
+    if (hasAttemptedRef.current) return;
+    hasAttemptedRef.current = true;
 
+    const processCallback = async () => {
       if (errorParam) {
         setStatus('error');
-        setError(searchParams.get('error_description') || 'Authentication was cancelled');
+        setError(errorDescription || 'Authentication was cancelled');
         return;
       }
 
@@ -34,7 +36,6 @@ function GoogleCallbackContent() {
         return;
       }
 
-      setProcessing(true);
       try {
         await handleGoogleCallback(code, state);
         setStatus('success');
@@ -46,15 +47,11 @@ function GoogleCallbackContent() {
       } catch (err) {
         setStatus('error');
         setError(err instanceof Error ? err.message : 'Authentication failed');
-      } finally {
-        setProcessing(false);
       }
     };
 
     processCallback();
-    // Only re-run when the actual query values change; `handleGoogleCallback` comes from context
-    // and should be stable for the duration of this mount.
-  }, [code, state, errorParam, handleGoogleCallback, processing, router, searchParams]);
+  }, [code, state, errorParam, errorDescription, handleGoogleCallback, router]);
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-linear-to-br from-blue-50 to-purple-50 p-4">

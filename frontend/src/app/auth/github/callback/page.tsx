@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, Suspense } from 'react';
+import { useEffect, useRef, useState, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth-context';
 import { Loader2, AlertCircle, CheckCircle } from 'lucide-react';
@@ -11,16 +11,21 @@ function GitHubCallbackContent() {
   const { handleGitHubCallback } = useAuth();
   const [status, setStatus] = useState<'loading' | 'success' | 'error'>('loading');
   const [error, setError] = useState<string | null>(null);
+  const hasAttemptedRef = useRef(false);
+
+  const code = searchParams.get('code');
+  const state = searchParams.get('state');
+  const errorParam = searchParams.get('error');
+  const errorDescription = searchParams.get('error_description');
 
   useEffect(() => {
-    const processCallback = async () => {
-      const code = searchParams.get('code');
-      const state = searchParams.get('state');
-      const errorParam = searchParams.get('error');
+    if (hasAttemptedRef.current) return;
+    hasAttemptedRef.current = true;
 
+    const processCallback = async () => {
       if (errorParam) {
         setStatus('error');
-        setError(searchParams.get('error_description') || 'Authentication was cancelled');
+        setError(errorDescription || 'Authentication was cancelled');
         return;
       }
 
@@ -45,7 +50,7 @@ function GitHubCallbackContent() {
     };
 
     processCallback();
-  }, [searchParams, handleGitHubCallback, router]);
+  }, [code, state, errorParam, errorDescription, handleGitHubCallback, router]);
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-linear-to-br from-blue-50 to-purple-50 p-4">
