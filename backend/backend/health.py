@@ -5,7 +5,7 @@ from django.http import JsonResponse
 from django.db import connection
 from django.core.cache import cache
 from django.conf import settings
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny
 import time
 import os
@@ -17,6 +17,7 @@ VERSION = "2.0.0"
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
+@throttle_classes([])
 def health_check(request):
     """
     Basic health check - returns 200 if the service is running.
@@ -31,6 +32,7 @@ def health_check(request):
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
+@throttle_classes([])
 def readiness_check(request):
     """
     Readiness check - verifies all dependencies are available.
@@ -74,6 +76,7 @@ def readiness_check(request):
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
+@throttle_classes([])
 def liveness_check(request):
     """
     Liveness check - returns 200 if the process is alive.
