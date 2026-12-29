@@ -9,10 +9,10 @@ import {
 } from '@/lib/auth-token';
 import {
   publishSessionEvent,
-  refreshSession,
   revokeSession,
   subscribeSessionEvents,
 } from '@/lib/session-sync';
+import { refreshAccessToken } from '@/lib/auth-refresh';
 
 // Types
 export interface User {
@@ -159,26 +159,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Token Refresh — no silent success on network failure
   const refreshTokenInternal = async (refreshToken: string): Promise<boolean> => {
-    const result = await refreshSession({
-      apiBase: API_URL,
-      refreshToken,
-    });
+    // Initialization and API interceptors can see the same expired access
+    // token at once. Share one refresh request so refresh-token rotation does
+    // not invalidate a competing request and clear the active session.
+    if (!localStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN)) {
+      localStorage.setItem(STORAGE_KEYS.REFRESH_TOKEN, refreshToken);
+    }
+    const access = await refreshAccessToken(API_URL);
 
-    if (!result.ok) {
-      const message =
-        result.reason === 'network' || result.reason === 'timeout'
-          ? `${result.message}${result.traceId ? ` (trace ${result.traceId})` : ''}`
-          : result.message;
-      publishSessionEvent({
-        type: 'refresh_failed',
-        reason: result.reason,
-        traceId: result.traceId,
-      });
+    if (!access) {
       setState((prev) => ({
         ...prev,
         isAuthenticated: false,
         isLoading: false,
-        error: message,
+        error: 'Session refresh failed. Please sign in again.',
         tokens: null,
         user: null,
       }));
@@ -188,15 +182,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     const newTokens = {
-      access: result.access,
-      refresh: result.refresh || refreshToken,
+      access,
+      refresh: localStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN) || refreshToken,
     };
-
-    localStorage.setItem(STORAGE_KEYS.ACCESS_TOKEN, newTokens.access);
-    localStorage.setItem('auth_token', newTokens.access);
-    if (result.refresh) {
-      localStorage.setItem(STORAGE_KEYS.REFRESH_TOKEN, newTokens.refresh);
-    }
 
     setState((prev) => ({
       ...prev,
@@ -205,7 +193,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isLoading: false,
       error: null,
     }));
-    publishSessionEvent({ type: 'tokens_updated' });
     return true;
   };
 
@@ -283,7 +270,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Tab sync: logout / refresh failure in another tab
   useEffect(() => {
     return subscribeSessionEvents((event) => {
-      if (event.type === 'logout' || event.type === 'refresh_failed') {
+      if (event.type === 'tokens_updated') {
+        const access = localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN);
+        const refresh = localStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN);
+        if (access && refresh) {
+          setState((prev) => ({ ...prev, tokens: { access, refresh }, isAuthenticated: true, isLoading: false, error: null }));
+        }
+      } else if (event.type === 'logout' || event.type === 'refresh_failed') {
         clearAuthTokens();
         localStorage.removeItem(STORAGE_KEYS.USER);
         setState({

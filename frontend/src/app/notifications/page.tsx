@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
+import { normalizeApiList } from '@/lib/api-response';
 import { 
   Bell, 
   BellOff, 
@@ -35,7 +36,7 @@ export default function NotificationsPage() {
     try {
       setLoading(true);
       const response = await notificationsApi.list();
-      setNotifications(response.data);
+      setNotifications(normalizeApiList<Notification>(response.data));
       
       const unreadResponse = await notificationsApi.unread();
       setUnreadCount(unreadResponse.data.count);
@@ -55,7 +56,7 @@ export default function NotificationsPage() {
   const loadWebhooks = useCallback(async () => {
     try {
       const response = await webhooksApi.list();
-      setWebhooks(response.data);
+      setWebhooks(normalizeApiList<Webhook>(response.data));
     } catch (error) {
       console.error(error);
       toast({

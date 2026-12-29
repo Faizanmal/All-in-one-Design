@@ -99,47 +99,47 @@ export interface TeamActivity {
 class TeamsAPI {
   // Teams
   async getTeams() {
-    const response = await api.get('/teams/teams/');
+    const response = await api.get('/v1/teams/teams/');
     return response.data;
   }
 
   async createTeam(data: { name: string; slug: string; description?: string; max_members?: number }) {
-    const response = await api.post('/teams/teams/', data);
+    const response = await api.post('/v1/teams/teams/', data);
     return response.data;
   }
 
   async getTeam(id: number) {
-    const response = await api.get(`/teams/teams/${id}/`);
+    const response = await api.get(`/v1/teams/teams/${id}/`);
     return response.data;
   }
 
   async updateTeam(id: number, data: Partial<Team>) {
-    const response = await api.patch(`/teams/teams/${id}/`, data);
+    const response = await api.patch(`/v1/teams/teams/${id}/`, data);
     return response.data;
   }
 
   async deleteTeam(id: number) {
-    await api.delete(`/teams/teams/${id}/`);
+    await api.delete(`/v1/teams/teams/${id}/`);
   }
 
   // Team Members
   async getTeamMembers(teamId: number) {
-    const response = await api.get(`/teams/teams/${teamId}/members/`);
+    const response = await api.get(`/v1/teams/teams/${teamId}/members/`);
     return response.data;
   }
 
   async inviteMember(teamId: number, data: { email: string; role: string; message?: string }) {
-    const response = await api.post(`/teams/teams/${teamId}/invite_member/`, data);
+    const response = await api.post(`/v1/teams/teams/${teamId}/invite_member/`, data);
     return response.data;
   }
 
   async removeMember(teamId: number, userId: number) {
-    const response = await api.post(`/teams/teams/${teamId}/remove_member/`, { user_id: userId });
+    const response = await api.post(`/v1/teams/teams/${teamId}/remove_member/`, { user_id: userId });
     return response.data;
   }
 
   async updateMemberRole(teamId: number, userId: number, role: string) {
-    const response = await api.post(`/teams/teams/${teamId}/update_member_role/`, {
+    const response = await api.post(`/v1/teams/teams/${teamId}/update_member_role/`, {
       user_id: userId,
       role: role
     });
@@ -148,40 +148,40 @@ class TeamsAPI {
 
   // Team Projects
   async getTeamProjects(teamId: number) {
-    const response = await api.get(`/teams/teams/${teamId}/projects/`);
+    const response = await api.get(`/v1/teams/teams/${teamId}/projects/`);
     return response.data;
   }
 
   async addProjectToTeam(teamId: number, projectId: number) {
-    const response = await api.post(`/teams/teams/${teamId}/add_project/`, { project_id: projectId });
+    const response = await api.post(`/v1/teams/teams/${teamId}/add_project/`, { project_id: projectId });
     return response.data;
   }
 
   // Team Activity
   async getTeamActivity(teamId: number) {
-    const response = await api.get(`/teams/teams/${teamId}/activity/`);
+    const response = await api.get(`/v1/teams/teams/${teamId}/activity/`);
     return response.data;
   }
 
   // Invitations
   async getInvitations() {
-    const response = await api.get('/teams/invitations/');
+    const response = await api.get('/v1/teams/invitations/');
     return response.data;
   }
 
   async acceptInvitation(invitationId: number) {
-    const response = await api.post(`/teams/invitations/${invitationId}/accept/`);
+    const response = await api.post(`/v1/teams/invitations/${invitationId}/accept/`);
     return response.data;
   }
 
   async declineInvitation(invitationId: number) {
-    const response = await api.post(`/teams/invitations/${invitationId}/decline/`);
+    const response = await api.post(`/v1/teams/invitations/${invitationId}/decline/`);
     return response.data;
   }
 
   // Comments
   async getComments(projectId: number) {
-    const response = await api.get(`/teams/comments/?project_id=${projectId}`);
+    const response = await api.get(`/v1/teams/comments/?project_id=${projectId}`);
     return response.data;
   }
 
@@ -192,21 +192,21 @@ class TeamsAPI {
     position_y?: number;
     mention_usernames?: string[];
   }) {
-    const response = await api.post('/teams/comments/', { ...data, project_id: projectId });
+    const response = await api.post('/v1/teams/comments/', { ...data, project_id: projectId });
     return response.data;
   }
 
   async resolveComment(commentId: number) {
-    const response = await api.post(`/teams/comments/${commentId}/resolve/`);
+    const response = await api.post(`/v1/teams/comments/${commentId}/resolve/`);
     return response.data;
   }
 
   async deleteComment(commentId: number) {
-    await api.delete(`/teams/comments/${commentId}/`);
+    await api.delete(`/v1/teams/comments/${commentId}/`);
   }
 
   async getCommentReplies(commentId: number) {
-    const response = await api.get(`/teams/comments/${commentId}/replies/`);
+    const response = await api.get(`/v1/teams/comments/${commentId}/replies/`);
     return response.data;
   }
 }

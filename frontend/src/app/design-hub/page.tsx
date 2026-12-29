@@ -43,7 +43,7 @@ export default function DesignHubPage() {
             />
             
             <NavLink
-              href="/brand-kits"
+              href="/brand-kit"
               icon="palette"
               label="Brand Kits"
               active={activeNav === 'brand-kits'}

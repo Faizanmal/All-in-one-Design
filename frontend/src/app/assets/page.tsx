@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
+import { normalizeApiList } from '@/lib/api-response';
 import { 
   Clock, 
   MessageSquare, 
@@ -34,7 +35,7 @@ export default function AssetsPage() {
     try {
       setLoading(true);
       const response = await assetVersionsApi.list(assetId);
-      setVersions(response.data);
+      setVersions(normalizeApiList<AssetVersion>(response.data));
     } catch (error) {
       console.error(error);
       toast({
@@ -51,7 +52,7 @@ export default function AssetsPage() {
   const loadComments = useCallback(async (assetId: number) => {
     try {
       const response = await assetCommentsApi.list(assetId);
-      setComments(response.data);
+      setComments(normalizeApiList<AssetComment>(response.data));
     } catch (error) {
       console.error(error);
       toast({
@@ -66,7 +67,7 @@ export default function AssetsPage() {
   const loadCollections = useCallback(async () => {
     try {
       const response = await assetCollectionsApi.list();
-      setCollections(response.data);
+      setCollections(normalizeApiList<AssetCollection>(response.data));
     } catch (error) {
       console.error(error);
       toast({

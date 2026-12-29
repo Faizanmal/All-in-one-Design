@@ -2,6 +2,7 @@
  * API Client for AI Design Tool Backend
  */
 import axios, { AxiosInstance, AxiosError } from 'axios';
+import { refreshAccessToken } from './auth-refresh';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api';
 
@@ -34,35 +35,17 @@ apiClient.interceptors.response.use(
   (response) => response,
   async (error: AxiosError) => {
     // Use AxiosRequestConfig and track retry flag
-    const originalRequest = error.config as unknown as import('axios').AxiosRequestConfig & { _retry?: boolean };
+    const originalRequest = error.config as (import('axios').InternalAxiosRequestConfig & { _retry?: boolean }) | undefined;
 
     // If 401 and not already retried
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
       originalRequest._retry = true;
-
-      try {
-        const refreshToken = localStorage.getItem('refresh_token');
-        if (refreshToken) {
-          const response = await axios.post(`${API_BASE_URL}/auth/token/refresh/`, {
-            refresh: refreshToken,
-          });
-
-          const { access } = response.data;
-          localStorage.setItem('access_token', access);
-
-          // Retry original request with new token
-          if (originalRequest.headers) {
-            originalRequest.headers.Authorization = `Bearer ${access}`;
-          }
-          return apiClient(originalRequest);
-        }
-      } catch (refreshError) {
-        // Refresh failed, logout user
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
-        window.location.href = '/login';
-        return Promise.reject(refreshError);
+      const access = await refreshAccessToken(API_BASE_URL);
+      if (access) {
+        originalRequest.headers.Authorization = `Bearer ${access}`;
+        return apiClient(originalRequest);
       }
+      if (typeof window !== 'undefined' && window.location.pathname !== '/login') window.location.assign('/login');
     }
 
     return Promise.reject(error);

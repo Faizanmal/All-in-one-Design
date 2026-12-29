@@ -1,5 +1,6 @@
 import axios from 'axios';
 import type { ProductAnalyticsEvent } from './analytics-contract';
+import { refreshAccessToken } from './auth-refresh';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api';
 
@@ -30,29 +31,16 @@ authApi.interceptors.request.use(
 authApi.interceptors.response.use(
   (response) => response,
   async (error) => {
-    const originalRequest = error.config;
+    const originalRequest = error.config as (import('axios').InternalAxiosRequestConfig & { _retry?: boolean }) | undefined;
 
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
       originalRequest._retry = true;
-
-      try {
-        const refreshToken = localStorage.getItem('refresh_token');
-        const response = await axios.post(`${API_URL}/token/refresh/`, {
-          refresh: refreshToken,
-        });
-
-        const { access } = response.data;
-        localStorage.setItem('access_token', access);
-
+      const access = await refreshAccessToken(API_URL);
+      if (access) {
         originalRequest.headers.Authorization = `Bearer ${access}`;
         return authApi(originalRequest);
-      } catch (refreshError) {
-        // Refresh failed, logout user
-        localStorage.removeItem('access_token');
-        localStorage.removeItem('refresh_token');
-        window.location.href = '/login';
-        return Promise.reject(refreshError);
       }
+      if (typeof window !== 'undefined' && window.location.pathname !== '/login') window.location.assign('/login');
     }
 
     return Promise.reject(error);
