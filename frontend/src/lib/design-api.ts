@@ -3,6 +3,7 @@
  */
 import axios, { AxiosInstance, AxiosError } from 'axios';
 import { clearAuthTokens, getAccessToken } from '@/lib/auth-token';
+import { refreshAccessToken } from '@/lib/auth-refresh';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000/api';
 
@@ -34,9 +35,20 @@ apiClient.interceptors.request.use(
 apiClient.interceptors.response.use(
   (response) => response,
   async (error: AxiosError) => {
-    if (error.response?.status === 401) {
-      clearAuthTokens();
-      window.location.href = '/login';
+    const originalRequest = error.config as
+      | (import('axios').InternalAxiosRequestConfig & { _retry?: boolean })
+      | undefined;
+
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry) {
+      originalRequest._retry = true;
+      const access = await refreshAccessToken(API_BASE_URL);
+      if (access) {
+        originalRequest.headers.Authorization = `Bearer ${access}`;
+        return apiClient(originalRequest);
+      }
+      if (typeof window !== 'undefined' && window.location.pathname !== '/login') {
+        window.location.assign('/login');
+      }
     }
     return Promise.reject(error);
   }

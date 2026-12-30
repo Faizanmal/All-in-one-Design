@@ -129,6 +129,12 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A backend inspect ping --timeout=5 --destination=celery@$$HOSTNAME | grep -qi pong"]
+      interval: 30s
+      timeout: 10s
+      start_period: 90s
+      retries: 3
     networks:
       - internal
 
@@ -145,6 +151,12 @@ services:
     depends_on:
       backend:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import pathlib,sys; sys.exit(0 if b'beat' in pathlib.Path('/proc/1/cmdline').read_bytes() else 1)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 90s
+      retries: 3
     networks:
       - internal
 

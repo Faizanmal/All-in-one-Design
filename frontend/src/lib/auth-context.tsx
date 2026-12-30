@@ -5,6 +5,7 @@ import {
   ACCESS_TOKEN_KEY,
   REFRESH_TOKEN_KEY,
   clearAuthTokens,
+  getAccessToken,
   setAccessToken,
 } from '@/lib/auth-token';
 import {
@@ -247,12 +248,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             });
             fetchCurrentUser(accessToken);
           } else {
-            const refreshed = await refreshTokenInternal(refreshToken);
-            if (!refreshed) {
-              clearAuthState();
+            // Another API request may have refreshed this token while verify
+            // was in flight. Reuse that rotated access token instead of
+            // submitting the now-blacklisted refresh token a second time.
+            const latestAccess = getAccessToken();
+            const latestRefresh = localStorage.getItem(STORAGE_KEYS.REFRESH_TOKEN) || refreshToken;
+            const latestIsValid = latestAccess && latestAccess !== accessToken
+              ? await verifyTokenInternal(latestAccess)
+              : false;
+
+            if (latestAccess && latestIsValid) {
+              setState({
+                user: null,
+                tokens: { access: latestAccess, refresh: latestRefresh },
+                isAuthenticated: true,
+                isLoading: false,
+                error: null,
+              });
+              fetchCurrentUser(latestAccess);
             } else {
-              const newAccess = localStorage.getItem(STORAGE_KEYS.ACCESS_TOKEN);
-              if (newAccess) fetchCurrentUser(newAccess);
+              const refreshed = await refreshTokenInternal(latestRefresh);
+              if (!refreshed) {
+                clearAuthState();
+              } else {
+                const newAccess = getAccessToken();
+                if (newAccess) fetchCurrentUser(newAccess);
+              }
             }
           }
         } else {
