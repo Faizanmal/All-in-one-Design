@@ -5,12 +5,12 @@ export function createStarterDesign(): Record<string, unknown> {
   return {
     schema_version: 1,
     text_style_schema_version: 1,
-    width: 1200,
-    height: 1200,
+    width: 1920,
+    height: 1080,
     background: '#F8FAFC',
     objects: [
       {
-        type: 'rect', name: 'Accent panel', left: 70, top: 70, width: 1060, height: 1060,
+        type: 'rect', name: 'Accent panel', left: 70, top: 70, width: 1780, height: 940,
         rx: 28, fill: '#EEF4FF', stroke: '#D1E0FF', strokeWidth: 2,
       },
       {

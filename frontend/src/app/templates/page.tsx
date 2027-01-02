@@ -200,8 +200,7 @@ export default function TemplatesPage() {
             Template Gallery
           </h1>
           <p className="text-lg text-muted-foreground max-w-2xl mx-auto">
-            Start with a professionally designed template and customize it to match your brand.
-            Thousands of templates across every category.
+            Start with an editable template and customize it to match your brand. New designs can be published as the gallery grows.
           </p>
         </div>
 

@@ -83,6 +83,11 @@ declare global {
 const EditorPageClient = () => {
   "use client";
 
+  // The editor depends on browser-only canvas and persisted auth state. Render a
+  // stable shell during SSR and the first hydration pass before mounting it.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+
   const searchParams = useSearchParams();
   const projectParam = searchParams.get('project') || searchParams.get('projectId');
   const starterParam = searchParams.get('starter');
@@ -801,6 +806,10 @@ const EditorPageClient = () => {
         </Alert>
       </main>
     );
+  }
+
+  if (!mounted) {
+    return <div className="min-h-screen p-6" aria-label="Loading design editor"><Skeleton className="h-12 w-full" /><Skeleton className="mt-4 h-[calc(100vh-6rem)] w-full" /></div>;
   }
 
   return (

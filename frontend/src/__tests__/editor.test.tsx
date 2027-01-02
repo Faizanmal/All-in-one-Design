@@ -220,6 +220,10 @@ describe('EditorPage', () => {
     const starterData = JSON.parse(canvas.getAttribute('data-initial-data') || 'null') as Record<string, unknown>;
     editableDocument = starterData;
     expect((starterData.objects as unknown[])).toHaveLength(4);
+    expect(starterData).toMatchObject({ width: 1920, height: 1080 });
+    const panel = (starterData.objects as Record<string, unknown>[])[0];
+    expect(Number(panel.left) + Number(panel.width)).toBeLessThanOrEqual(1920);
+    expect(Number(panel.top) + Number(panel.height)).toBeLessThanOrEqual(1080);
     expect((starterData.objects as Record<string, unknown>[])[1]).toMatchObject({ type: 'i-text', text: 'Your first design' });
     const progress = screen.getByRole('list', { name: 'First design progress' });
     expect(progress).toHaveTextContent('Edit the text or add a shape');

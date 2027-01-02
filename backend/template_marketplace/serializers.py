@@ -54,7 +54,11 @@ class MarketplaceTemplateListSerializer(serializers.ModelSerializer):
         return False
 
     def get_creator_name(self, obj) -> str:
-        return obj.creator.username if obj.creator_id else 'Former creator'
+        if obj.creator_id:
+            return obj.creator.username
+        if obj.slug in {'cobalt-product-launch', 'minimal-studio-logo', 'saas-dashboard-starter'}:
+            return 'AI Design Studio'
+        return 'Former creator'
     
     def get_is_purchased(self, obj) -> bool:
         request = self.context.get('request')

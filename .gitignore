@@ -36,6 +36,7 @@ coverage.xml
 htmlcov/
 .tox/
 .nox/
+test-results
 
 # Environments — keep only .env.example in git
 .env
