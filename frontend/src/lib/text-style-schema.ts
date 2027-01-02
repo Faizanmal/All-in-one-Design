@@ -134,6 +134,13 @@ export function addTextStyleMetadataToSvg(svg: string, document: unknown): strin
 function adaptObject(value: unknown): unknown {
   if (!isRecord(value)) return value;
   const object = { ...value };
+  // Fabric 7 defaults missing origins to center. Older documents and this
+  // editor's placement model use left/top coordinates, so make that contract
+  // explicit when migrating legacy JSON. Preserve intentional saved origins.
+  if (typeof object.type === 'string') {
+    if (!['left', 'center', 'right'].includes(String(object.originX))) object.originX = 'left';
+    if (!['top', 'center', 'bottom'].includes(String(object.originY))) object.originY = 'top';
+  }
   if (Array.isArray(object.objects)) object.objects = object.objects.map(adaptObject);
   const textLike = typeof object.text === 'string' || ['text', 'i-text', 'textbox'].includes(String(object.type).toLowerCase());
   if (textLike) {

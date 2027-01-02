@@ -72,6 +72,18 @@ describe('versioned editable text styles', () => {
     expect((document.objects as Record<string, unknown>[])[0].text).toBe('Still editable');
   });
 
+  it('pins legacy object coordinates to top-left while preserving explicit origins', () => {
+    const migrated = migrateTextDocumentToV1({ objects: [
+      { type: 'rect', left: 70, top: 40, width: 300, height: 200 },
+      { type: 'circle', left: 100, top: 80, originX: 'center', originY: 'center' },
+      { type: 'group', objects: [{ type: 'i-text', text: 'Nested', left: 20, top: 30 }] },
+    ] });
+    const objects = migrated.objects as Record<string, unknown>[];
+    expect(objects[0]).toMatchObject({ originX: 'left', originY: 'top', left: 70, top: 40 });
+    expect(objects[1]).toMatchObject({ originX: 'center', originY: 'center', left: 100, top: 80 });
+    expect((objects[2].objects as Record<string, unknown>[])[0]).toMatchObject({ originX: 'left', originY: 'top' });
+  });
+
   it('adds structured style metadata to editable SVG without replacing text nodes', () => {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg"><text font-family="Arial">नमस्ते &amp; hello</text></svg>';
     const exported = addTextStyleMetadataToSvg(svg, { objects: [{ type: 'i-text', text: 'नमस्ते', fontFamily: 'Arial', fontSize: 20, direction: 'ltr' }] });

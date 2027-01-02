@@ -25,7 +25,13 @@ import apiClient from './design-api';
 
 describe('design API authentication interceptor', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    mocks.client.mockClear();
+    mocks.client.get.mockClear();
+    mocks.client.post.mockClear();
+    mocks.client.put.mockClear();
+    mocks.client.patch.mockClear();
+    mocks.client.delete.mockClear();
+    mocks.refreshAccessToken.mockReset();
     localStorage.clear();
   });
 

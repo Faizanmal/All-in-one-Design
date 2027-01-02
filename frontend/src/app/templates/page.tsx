@@ -100,7 +100,18 @@ export default function TemplatesPage() {
         const response = await apiClient.get('/v1/marketplace/templates/', { params });
         const results = response.data?.results ?? response.data ?? [];
         if (!Array.isArray(results)) throw new Error('Marketplace returned an invalid template list. Retry or use the built-in starter.');
-        return results;
+        return results.map((value: unknown) => {
+          if (!value || typeof value !== 'object' || Array.isArray(value)) {
+            throw new Error('Marketplace returned an invalid template. Retry or use the built-in starter.');
+          }
+          const template = value as Partial<Template>;
+          return {
+            ...template,
+            tags: Array.isArray(template.tags)
+              ? template.tags.filter((tag): tag is string => typeof tag === 'string')
+              : [],
+          } as Template;
+        });
 
     },
     staleTime: 1000 * 60 * 5,

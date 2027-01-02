@@ -42,6 +42,16 @@ describe('template gallery cloning', () => {
     });
   });
 
+  it('renders legacy templates that do not include a tags array', async () => {
+    const { tags: _tags, ...legacyTemplate } = template;
+    get.mockResolvedValue({ data: { results: [legacyTemplate] } });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    render(<QueryClientProvider client={client}><TemplatesPage /></QueryClientProvider>);
+
+    expect(await screen.findByRole('button', { name: 'Preview Spring Campaign' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Use Spring Campaign' })).toBeInTheDocument();
+  });
+
   it('keeps the local starter available when marketplace loading fails and retries the request', async () => {
     const user = userEvent.setup();
     get.mockRejectedValueOnce(new DOMException('The marketplace request timed out', 'TimeoutError')).mockResolvedValueOnce({ data: { results: [] } });

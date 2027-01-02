@@ -1,6 +1,16 @@
 import type { NextConfig } from "next";
 import path from "path";
 
+const publicApiUrl = process.env.NEXT_PUBLIC_API_URL?.trim();
+if (
+  process.env.NETLIFY === "true" &&
+  (!publicApiUrl || /(^|\/\/)(localhost|127\.0\.0\.1)(:\d+)?(?:\/|$)/i.test(publicApiUrl))
+) {
+  throw new Error(
+    "Set NEXT_PUBLIC_API_URL to the production API URL in Netlify before building the frontend.",
+  );
+}
+
 // Pin workspace root so Next does not walk up to a parent folder
 const projectRoot = path.join(__dirname);
 
